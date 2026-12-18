@@ -202,7 +202,7 @@ function getInteractionLease(map: Map): MapInteractionLease;
 
 - **语义细则**：
   1. **获取**：`acquire` 幂等（同一 `owner` 重复借用不重复计数）。若该 target 存在挂起的延迟恢复，先 `clearTimeout` 并沿用现有快照。首个借用方进入时，遍历 `map.getInteractions().getArray()` 中全部 `instanceof DragPan` / `instanceof DoubleClickZoom` 实例，记录 `restoreTo = getActive()`，监听其 `'change:active'`，然后在 `mutating = true` 下调用 `setActive(false)`；同时监听交互集合的 `add`/`remove`。
-  2. **宿主修改（FR-3）**：`mutating === false` 时收到 `'change:active'`，说明是宿主修改，更新 `restoreTo = getActive()`；若新值为 `true` 且仍有借用方，则在 `mutating = true` 下重新 `setActive(false)`。
+  2. **宿主修改（FR-3）**：OL `BaseObject.set()` 在目标值与当前值相等时不派发 `'change:active'`（交互处于 `false` 期间宿主调用 `setActive(false)` 不会触发事件）。因此采用双层感知：在租约期间对公开方法 `interaction.setActive` 做可逆实例级代理（捕获任意 `setActive(false/true)` 调用，解除跟踪时立即删除或还原原属性描述符），同时监听 `'change:active'` 以覆盖直接 `set('active', true)` 的路径。宿主设为 `true` 且租约仍处于持有或延迟恢复窗口内时，保持 `active` 为 `false` 并将 `restoreTo` 更新为 `true`。
   3. **集合增删（FR-4）**：租约期间新增的匹配实例按第 1 条纳入；被移除的已跟踪实例立即还原为 `restoreTo`，解除监听并删除快照。
   4. **释放**：`release` 立即从 `owners` 中移除该借用方。若 `owners` 变为空：
      - 未设 `defer` 时，立即对全部快照执行 `setActive(restoreTo)`（`mutating = true`），并解除实例与集合监听。

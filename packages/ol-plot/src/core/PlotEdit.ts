@@ -1,11 +1,11 @@
 import { Map, Overlay, Feature, Observable } from 'ol';
-import DragPan from 'ol/interaction/DragPan';
 
 import type { Point } from '@/utils/utils';
 import { bindAll, getuuid } from '@/utils/utils';
 
 import { BASE_HELP_CONTROL_POINT_ID, BASE_HELP_HIDDEN } from '@/constants';
 import PlotEvent from '@/core/PlotEvent';
+import { getInteractionLease, type MapInteractionLease } from './InteractionLease';
 import { touchDrag } from './touch';
 import type { PlotSnapOptions } from '../types';
 import { resolveCoordinate } from './input';
@@ -100,9 +100,9 @@ class PlotEdit extends Observable {
 
   private mouseOver: boolean;
 
-  private mapDragPan: DragPan | null;
+  private readonly leaseOwner = Symbol('PlotEdit');
 
-  private mapDragPanWasActive: boolean;
+  private readonly lease: MapInteractionLease;
 
   private mouseStart?: number[];
 
@@ -111,8 +111,6 @@ class PlotEdit extends Observable {
   private elementTable: { [key: string]: number };
 
   private ghostControlPoints: Point[];
-
-  private previousCursor_: string | null;
 
   constructor(
     map,
@@ -164,18 +162,7 @@ class PlotEdit extends Observable {
      * @type {null}
      */
     this.activeControlPointId = null;
-    /**
-     * 地图拖拽交互
-     * @type {null}
-     */
-    this.mapDragPan = null;
-    this.mapDragPanWasActive = false;
-    /**
-     * 未激活之前鼠标样式
-     * @type {null}
-     * @private
-     */
-    this.previousCursor_ = null;
+    this.lease = getInteractionLease(this.map);
 
     bindAll(
       [
@@ -420,8 +407,6 @@ class PlotEdit extends Observable {
     ) {
       this.deactivate();
       this.activePlot = plot;
-      const target = this.map.getTargetElement?.();
-      this.previousCursor_ = target ? target.style.cursor : null;
       this.activeTimer = window.setTimeout(() => {
         this.dispatchEvent(
           new PlotEvent('activePlotChange', {
@@ -570,17 +555,16 @@ class PlotEdit extends Observable {
    */
   private plotMouseOverOutHandler(e) {
     const feature = this.map.forEachFeatureAtPixel(e.pixel, (f) => f);
-    const target = this.map.getTargetElement?.();
     const draggable = this.activePlot?.getGeometry().get('capabilities')?.draggable !== false;
     if (feature && feature === this.activePlot && draggable) {
       if (!this.mouseOver) {
         this.mouseOver = true;
-        if (target) target.style.cursor = 'move';
+        this.lease.setCursor(this.leaseOwner, 'move');
         this.map.on('pointerdown', this.plotMouseDownHandler);
       }
     } else if (this.mouseOver) {
       this.mouseOver = false;
-      if (target) target.style.cursor = this.previousCursor_ ?? '';
+      this.lease.setCursor(this.leaseOwner, null);
       this.map.un('pointerdown', this.plotMouseDownHandler);
     }
     return feature;
@@ -697,43 +681,32 @@ class PlotEdit extends Observable {
     }
     this.activePlot = null;
     this.mouseOver = false;
-    const target = this.map.getTargetElement?.();
-    if (target && this.previousCursor_ !== null) target.style.cursor = this.previousCursor_;
-    this.previousCursor_ = null;
     this.destroyHelperDom();
     this.disconnectEventHandlers();
-    this.enableMapDragPan();
+    this.lease.releaseAll(this.leaseOwner);
     this.elementTable = {};
     this.activeControlPointId = null;
     this.startPoint = null;
+  }
+
+  protected disposeInternal() {
+    this.deactivate();
+    this.lease.releaseAll(this.leaseOwner);
+    super.disposeInternal();
   }
 
   /**
    * 禁止地图的拖拽平移
    */
   private disableMapDragPan() {
-    if (this.mapDragPan) return;
-    const interactions = this.map.getInteractions().getArray();
-    interactions.every((item) => {
-      if (item instanceof DragPan) {
-        this.mapDragPan = item;
-        this.mapDragPanWasActive = item.getActive();
-        item.setActive(false);
-        return false;
-      }
-      return true;
-    });
+    this.lease.acquire(this.leaseOwner, 'dragPan');
   }
 
   /**
    * 激活地图的拖拽平移
    */
   private enableMapDragPan() {
-    if (this.mapDragPan) {
-      this.mapDragPan.setActive(this.mapDragPanWasActive);
-      this.mapDragPan = null;
-      this.mapDragPanWasActive = false;
-    }
+    this.lease.release(this.leaseOwner, 'dragPan');
   }
 }
 export default PlotEdit;

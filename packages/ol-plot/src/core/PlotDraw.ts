@@ -1,7 +1,5 @@
 import { Map, Observable, Feature } from 'ol';
 import Draw, { createBox } from 'ol/interaction/Draw';
-import DoubleClickZoom from 'ol/interaction/DoubleClickZoom';
-import DragPan from 'ol/interaction/DragPan';
 import { Style, Icon, Stroke, Fill } from 'ol/style';
 
 import { Vector as VectorSource } from 'ol/source';
@@ -19,6 +17,7 @@ import PlotTextBox from '@/geometry/Text/PlotTextBox';
 import { annotationStyle } from './annotations';
 import type olPlot from '../base';
 import PlotEvent from './PlotEvent';
+import { getInteractionLease, type MapInteractionLease } from './InteractionLease';
 import { addHoleToGeometry, appendPartToGeometry, createCompoundFromDraft } from './compound';
 import { dragMode, resolveCoordinate } from './input';
 import { ShapeRegistry, minimumPoints, validGeometry } from './shapes';
@@ -67,15 +66,9 @@ class PlotDraw extends Observable {
 
   private drawInteraction_: Draw | null;
 
-  private dblClickZoomInteraction: DoubleClickZoom | null;
+  private readonly leaseOwner = Symbol('PlotDraw');
 
-  private dblClickZoomWasActive: boolean;
-
-  private dragPanInteraction: DragPan | null;
-
-  private dragPanWasActive: boolean;
-
-  private mapToolsRestoreTimer: ReturnType<typeof setTimeout> | null;
+  private readonly lease: MapInteractionLease;
 
   constructor(map: Map, params: PlotOptions | undefined, ctx: olPlot) {
     super();
@@ -117,15 +110,7 @@ class PlotDraw extends Observable {
      * @type {Element}
      */
     this.mapViewport = this.map.getViewport();
-    /**
-     * 地图双击交互
-     * @type {null}
-     */
-    this.dblClickZoomInteraction = null;
-    this.dblClickZoomWasActive = false;
-    this.dragPanInteraction = null;
-    this.dragPanWasActive = false;
-    this.mapToolsRestoreTimer = null;
+    this.lease = getInteractionLease(this.map);
 
     /**
      * draw交互工具
@@ -188,8 +173,6 @@ class PlotDraw extends Observable {
 
   private keyTarget?: HTMLElement;
 
-  private previousCursor: string | null = null;
-
   private crosshair?: HTMLElement;
 
   private prevClickPixel?: Point;
@@ -247,10 +230,7 @@ class PlotDraw extends Observable {
     this.plotType = type as PlotTypes;
     this.plotParams = { ...params };
     const target = this.map.getTargetElement?.();
-    if (target?.style) {
-      this.previousCursor = target.style.cursor;
-      target.style.cursor = 'crosshair';
-    }
+    this.lease.setCursor(this.leaseOwner, 'crosshair');
     this.keyTarget = target || this.mapViewport;
     this.keyTarget?.addEventListener?.('keydown', this.keyHandler);
     this.mapViewport?.addEventListener?.('contextmenu', this.contextMenuHandler);
@@ -475,6 +455,7 @@ class PlotDraw extends Observable {
 
   protected disposeInternal() {
     this.clearCompletion();
+    this.deactivate();
     this.crosshair?.remove();
     this.crosshair = undefined;
     super.disposeInternal();
@@ -493,9 +474,7 @@ class PlotDraw extends Observable {
     this.crosshair = undefined;
     this.prevClickPixel = undefined;
     this.lastClickPixel = undefined;
-    const target = this.map.getTargetElement?.();
-    if (target?.style && this.previousCursor !== null) target.style.cursor = this.previousCursor;
-    this.previousCursor = null;
+    this.lease.setCursor(this.leaseOwner, null);
     this.generation += 1;
     const release = this.releaseDrag;
     this.releaseDrag = undefined;
@@ -909,19 +888,7 @@ class PlotDraw extends Observable {
    * 取消激活地图交互工具
    */
   private deactiveMapTools(disableDragPan = false) {
-    this.cancelMapToolsRestore();
-    const interactions = this.map.getInteractions().getArray();
-    interactions.forEach((item) => {
-      if (!this.dblClickZoomInteraction && item instanceof DoubleClickZoom) {
-        this.dblClickZoomInteraction = item;
-        this.dblClickZoomWasActive = item.getActive();
-        item.setActive(false);
-      } else if (disableDragPan && !this.dragPanInteraction && item instanceof DragPan) {
-        this.dragPanInteraction = item;
-        this.dragPanWasActive = item.getActive();
-        item.setActive(false);
-      }
-    });
+    this.lease.acquire(this.leaseOwner, disableDragPan ? ['doubleClickZoom', 'dragPan'] : 'doubleClickZoom');
   }
 
   /**
@@ -929,17 +896,7 @@ class PlotDraw extends Observable {
    * 还原之前状态
    */
   private activateMapTools() {
-    this.cancelMapToolsRestore();
-    if (this.dblClickZoomInteraction) {
-      this.dblClickZoomInteraction.setActive(this.dblClickZoomWasActive);
-      this.dblClickZoomInteraction = null;
-      this.dblClickZoomWasActive = false;
-    }
-    if (this.dragPanInteraction) {
-      this.dragPanInteraction.setActive(this.dragPanWasActive);
-      this.dragPanInteraction = null;
-      this.dragPanWasActive = false;
-    }
+    this.lease.release(this.leaseOwner, ['doubleClickZoom', 'dragPan']);
   }
 
   /**
@@ -948,18 +905,7 @@ class PlotDraw extends Observable {
    * finishing dblclick, so restore it on the next macrotask instead.
    */
   private scheduleMapToolsRestore() {
-    this.cancelMapToolsRestore();
-    this.mapToolsRestoreTimer = setTimeout(() => {
-      this.mapToolsRestoreTimer = null;
-      this.activateMapTools();
-    }, 0);
-  }
-
-  private cancelMapToolsRestore() {
-    if (this.mapToolsRestoreTimer !== null) {
-      clearTimeout(this.mapToolsRestoreTimer);
-      this.mapToolsRestoreTimer = null;
-    }
+    this.lease.release(this.leaseOwner, ['doubleClickZoom', 'dragPan'], { defer: true });
   }
 }
 

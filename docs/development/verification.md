@@ -52,7 +52,7 @@ pnpm docs:build
 
 ## 控件及子入口
 
-完成核心包构建后执行 `node scripts/check-sdk.cjs`，按 gzip 字节数检查完整包、核心、编辑器与样式预算，并检查仅导入 core 时没有控件 DOM 类名或面运算依赖。执行 `pnpm exec tsc --strict --noEmit --moduleResolution bundler --target es2020 --module esnext playground/single/src/index.ts playground/single/src/consumer-check.ts` 校验业务消费和公开声明。
+完成核心包构建后执行 `node scripts/check-sdk.cjs`，校验完整包、核心、编辑器与样式产物存在并输出 gzip 字节数供观测（暂不设置硬性体积上限），同时检查仅导入 core 时没有控件 DOM 类名或面运算依赖。执行 `pnpm exec tsc --strict --noEmit --moduleResolution bundler --target es2020 --module esnext playground/single/src/index.ts playground/single/src/consumer-check.ts` 校验业务消费和公开声明。
 
 安装 Playwright 和 Chromium 后执行 `node scripts/browser-quality.cjs`。两个场景分别使用 3857 / zoom 4 / DPR 1 和 4326 / zoom 7 / 旋转 0.5 弧度 / DPR 2。预热后分别重复挂载销毁 250 次，强制 GC 后记录堆用量。断言卸载无残留节点、截图恢复到挂载前、重挂截图与首次挂载一致。此项为同轮截图比较，不替代跨版本视觉基线或长期泄漏测试。
 

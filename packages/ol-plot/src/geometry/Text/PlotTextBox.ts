@@ -1,10 +1,10 @@
 import { Map, Overlay } from 'ol';
-import DragPan from 'ol/interaction/DragPan';
 import autosize from 'autosize';
 import { DEF_TEXT_STYEL } from '@/constants';
 import { merge, bindAll } from '@/utils/utils';
 import { on, off, hasClass, setStyle, getStyle } from '@/utils/domUtils';
 import PlotEvent from '@/core/PlotEvent';
+import { getInteractionLease } from '@/core/InteractionLease';
 import type olPlot from '@/base';
 import type { Coordinate } from '@/types';
 import { touchDrag } from '../../core/touch';
@@ -94,9 +94,9 @@ class PlotTextBox extends Overlay {
     if (!added) ref.current = undefined;
   }
 
-  private mapDragPan?: DragPan;
+  private readonly leaseOwner = Symbol('PlotTextBox');
 
-  private mapDragPanWasActive = false;
+  private leasedMap: Map | null = null;
 
   private isClick_: boolean;
 
@@ -154,12 +154,6 @@ class PlotTextBox extends Overlay {
 
     this.setOffset(offset !== undefined ? offset : [0, 0]);
     this.setPositioning(positioning !== undefined ? positioning : 'center-center');
-
-    /**
-     * 地图交互
-     * @type {undefined}
-     */
-    this.mapDragPan = undefined;
 
     /**
      * is click
@@ -633,11 +627,10 @@ class PlotTextBox extends Overlay {
    * 激活地图的拖拽平移
    */
   enableMapDragPan() {
-    if (this.mapDragPan) {
-      this.mapDragPan.setActive(this.mapDragPanWasActive);
-      this.mapDragPan = undefined;
-      this.mapDragPanWasActive = false;
-    }
+    if (!this.leasedMap) return;
+    const map = this.leasedMap;
+    this.leasedMap = null;
+    getInteractionLease(map).release(this.leaseOwner, 'dragPan');
   }
 
   /**
@@ -645,17 +638,12 @@ class PlotTextBox extends Overlay {
    */
   disableMapDragPan() {
     const _map = this.getMap();
-    if (!_map || this.mapDragPan) return;
-    const interactions = _map.getInteractions().getArray();
-    interactions.every((item) => {
-      if (item instanceof DragPan) {
-        this.mapDragPan = item as DragPan;
-        this.mapDragPanWasActive = item.getActive();
-        item.setActive(false);
-        return false;
-      }
-      return true;
-    });
+    if (!_map) return;
+    if (this.leasedMap && this.leasedMap !== _map) {
+      getInteractionLease(this.leasedMap).releaseAll(this.leaseOwner);
+    }
+    this.leasedMap = _map;
+    getInteractionLease(_map).acquire(this.leaseOwner, 'dragPan');
   }
 
   /**
@@ -663,7 +651,7 @@ class PlotTextBox extends Overlay {
    * @param map
    */
   setMap(map: Map | null) {
-    if (this.getMap() && this.getMap() !== map) {
+    if ((this.getMap() && this.getMap() !== map) || (this.leasedMap && this.leasedMap !== map)) {
       this.handleResizeMouseUp_();
       this.handleDragEnd_();
       this.enableMapDragPan();
@@ -688,6 +676,7 @@ class PlotTextBox extends Overlay {
     off(window, 'blur', this.handleDragEnd_);
     this.handleResizeMouseUp_();
     this.handleDragEnd_();
+    this.enableMapDragPan();
     super.disposeInternal();
   }
 
