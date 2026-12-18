@@ -13,7 +13,7 @@ import type { Point } from '@/utils/utils';
 class AttackArrow extends Polygon {
   type: PlotTypes;
 
-  fixPointCount: WithUndef<number>;
+  fixPointCount: number | undefined;
 
   map: any;
 
@@ -35,7 +35,7 @@ class AttackArrow extends Polygon {
 
   swallowTailFactor: number;
 
-  swallowTailPnt: WithNull<Point>;
+  swallowTailPnt: Point | null;
 
   constructor(coordinates, points, params) {
     super([]);

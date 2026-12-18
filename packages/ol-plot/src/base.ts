@@ -1,0 +1,103 @@
+import './less/base.less';
+import { Observable } from 'ol';
+import type Map from 'ol/Map';
+import * as scene from './core/scene';
+import type { mountEditControl, EditControlOptions, PlotEditControl } from './core/editControl';
+import PlotDraw from './core/PlotDraw';
+import type { PlotHistory } from './core/PlotHistory';
+import { PlotStore } from './core/PlotStore';
+import PlotEdit from './core/PlotEdit';
+import PlotUtils from './core/PlotUtils';
+import { PlotTypes } from './utils/PlotTypes';
+import * as Geometry from './geometry';
+
+import StyleFactory from './utils/factory';
+import type { PlotOptions } from './types';
+
+export type { EditControlOptions, PlotEditControl, EditControlEvent } from './core/editControl';
+
+class olPlot extends Observable {
+  static PlotTypes = PlotTypes;
+
+  static Geometry = Geometry;
+
+  static StyleFactory = StyleFactory;
+
+  public plotDraw: PlotDraw;
+
+  public plotEdit: PlotEdit;
+
+  public plotUtils: PlotUtils;
+
+  readonly store: PlotStore;
+
+  readonly history: PlotHistory;
+
+  constructor(map: Map, options: PlotOptions = {}) {
+    super();
+    this.plotDraw = new PlotDraw(map, options, this);
+    this.plotEdit = new PlotEdit(map, this);
+    this.plotUtils = new PlotUtils(map, options, this);
+    this.store = new PlotStore(this, options.historyLimit);
+    this.history = this.store.history;
+  }
+
+  private editControl?: PlotEditControl;
+
+  useEditControl(factory: typeof mountEditControl, options: EditControlOptions = {}): PlotEditControl {
+    if (this.disposed) throw new Error('Plot destroyed');
+    if (!this.editControl)
+      this.editControl = factory(this, options, () => {
+        this.editControl = undefined;
+      });
+    return this.editControl;
+  }
+
+  exportScene(propertyKeys: string[] = ['group', 'locked']) {
+    return scene.exportScene(this, propertyKeys);
+  }
+
+  importScene(data: Parameters<typeof scene.importScene>[1]) {
+    scene.importScene(this, data);
+  }
+
+  exportGeoJSON(propertyKeys: string[] = []) {
+    return scene.exportGeoJSON(this, propertyKeys);
+  }
+
+  importGeoJSON(data: Parameters<typeof scene.importGeoJSON>[1]) {
+    scene.importGeoJSON(this, data);
+  }
+
+  /** Release map interactions, overlays and event listeners owned by this instance. */
+  public destroy(): void {
+    this.editControl?.destroy();
+    this.plotDraw.deactivate();
+    this.plotEdit.deactivate();
+    this.plotUtils.destroy();
+    this.store.dispose();
+    this.plotDraw.dispose();
+    this.plotEdit.dispose();
+    this.dispose();
+  }
+}
+
+export { PlotDraw, PlotEdit, PlotUtils, PlotTypes, Geometry, StyleFactory };
+export type {
+  Coordinate,
+  OpenLayersMap,
+  PlotDrawEvent,
+  PlotFeatureParams,
+  PlotShapeCapabilities,
+  PlotGeometryContext,
+  PlotShapeDefinition,
+  PlotSnapOptions,
+  PlotOptions,
+  PlotSerializedFeature,
+  PlotScene,
+} from './types';
+export { registerDrawingShapes } from './core/extensions';
+export type { PlotMode, PlotBehavior } from './types';
+export { measurePath, pointBuffer, samplePath, selfIntersections, segmentIntersection, thematicFill } from './core/gis';
+export type { PlotAnnotation } from './types';
+export default olPlot;

@@ -49,6 +49,8 @@ export default defineConfig(({ command, mode }) => ({
           'ol/source': 'ol.source',
           'ol/geom': 'ol.geom',
           'ol/geom/Polygon': 'ol.geom.Polygon',
+          'ol/sphere': 'ol.sphere',
+          'ol/proj': 'ol.proj',
           'ol/color': 'ol.color',
           'ol/extent': 'ol.extent',
           'ol/events/Event': 'ol.events.Event',

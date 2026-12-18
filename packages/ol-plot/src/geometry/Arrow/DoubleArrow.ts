@@ -13,7 +13,7 @@ import type { Point } from '@/utils/utils';
 class DoubleArrow extends Polygon {
   type: PlotTypes;
 
-  fixPointCount: WithUndef<number>;
+  fixPointCount: number | undefined;
 
   map: any;
 
@@ -29,9 +29,9 @@ class DoubleArrow extends Polygon {
 
   neckWidthFactor: number;
 
-  connPoint: WithNull<Point>;
+  connPoint: Point | null;
 
-  tempPoint4: WithNull<Point>;
+  tempPoint4: Point | null;
 
   constructor(coordinates, points, params) {
     super([]);

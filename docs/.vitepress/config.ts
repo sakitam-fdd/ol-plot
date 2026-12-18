@@ -90,6 +90,7 @@ export default defineConfig({
   vite: {
     resolve: {
       alias: [
+        { find: /^ol-plot\/(topology|export-map|workflow)$/, replacement: fileURLToPath(new URL('../../packages/ol-plot/modules/',import.meta.url))+'$1.ts' },
         {
           find: /^ol-plot$/,
           replacement: fileURLToPath(new URL('../../packages/ol-plot/src/index.ts', import.meta.url)),

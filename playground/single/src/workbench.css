@@ -1,0 +1,99 @@
+.plot-actions output {
+  display: block;
+  font-size: 12px;
+}
+
+.plot-actions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px;
+  margin: 8px 0;
+}
+.plot-actions output {
+  grid-column: 1/-1;
+  line-height: 1.5;
+}
+.plot-actions button,
+.tools .plot-actions button {
+  font-size: 12px;
+  padding: 4px;
+  min-height: 34px;
+  background: #64748b18;
+  border-radius: 6px;
+  justify-content: center;
+}
+.plot-actions button:hover {
+  background: #6366f130;
+}
+.plot-actions button:focus-visible {
+  outline: 2px solid #635bff;
+}
+.plot-actions button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.plot-editor {
+  margin: auto;
+  width: min(420px, 92vw);
+  max-height: 85dvh;
+  overflow: auto;
+  border: 1px solid #94a3b8;
+  border-radius: 14px;
+  padding: 16px;
+  color: #20304a;
+  background: white;
+  font: 14px/1.5 system-ui;
+}
+.plot-editor[open] {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  align-items: center;
+}
+.plot-editor::backdrop {
+  background: #0f172a66;
+}
+.plot-editor :is(strong, small, label:has(textarea)) {
+  grid-column: 1/-1;
+  overflow-wrap: anywhere;
+}
+.plot-editor :is(button, input, textarea) {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 40px;
+  border: 1px solid #94a3b8;
+  border-radius: 6px;
+  padding: 6px;
+  background: white;
+  color: inherit;
+  font: inherit;
+}
+.plot-editor button {
+  cursor: pointer;
+  background: #eff6ff;
+}
+.plot-editor button:enabled:hover {
+  background: #dbeafe;
+}
+.plot-editor :disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.plot-editor :focus-visible {
+  outline: 2px solid #2563eb;
+}
+.plot-measures:not(:empty) {
+  position: absolute;
+  bottom: 24px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 5px 10px;
+  border-radius: 6px;
+  color: white;
+  background: #172554e6;
+  font: 12px/1.5 system-ui;
+  pointer-events: none;
+  z-index: 5;
+  width: max-content;
+  max-width: 90%;
+}

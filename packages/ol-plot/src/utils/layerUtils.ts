@@ -10,7 +10,7 @@ import { Vector as VectorSource } from 'ol/source';
  * @param layerName
  * @returns {*}
  */
-const getLayerByLayerName = function (map, layerName): WithNull<Layer> {
+const getLayerByLayerName = function (map, layerName): Layer | null {
   try {
     let targetLayer = null;
     if (map) {

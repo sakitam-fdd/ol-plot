@@ -1,0 +1,15 @@
+{
+  "name": "ol-plot-grid-example",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "files": ["dist"],
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "scripts": {"build":"tsc src/index.ts --module ESNext --moduleResolution bundler --target ES2020 --skipLibCheck --declaration --outDir dist"},
+  "peerDependencies": {"ol-plot":"^4.2.0"}
+}

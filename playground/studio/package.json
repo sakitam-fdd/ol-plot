@@ -1,0 +1,30 @@
+{
+  "name": "ol-plot-studio",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "rsbuild dev --open=false",
+    "build": "rsbuild build",
+    "preview": "rsbuild preview",
+    "type-check": "vue-tsc --noEmit"
+  },
+  "dependencies": {
+    "@headlessui/vue": "^1.7.23",
+    "chart.js": "^4.6.3",
+    "lucide-vue-next": "^1.0.0",
+    "ol": "^10.9.0",
+    "ol-plot": "workspace:*",
+    "polygon-clipping": "0.15.7",
+    "vue": "^3.5.40",
+    "vue-chartjs": "^5.3.7"
+  },
+  "devDependencies": {
+    "@rsbuild/core": "^2.3.10",
+    "@rsbuild/plugin-vue": "^2.0.1",
+    "@tailwindcss/postcss": "^4.3.5",
+    "tailwindcss": "^4.3.5",
+    "typescript": "^5.9.3",
+    "vue-tsc": "^3.4.3"
+  }
+}

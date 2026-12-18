@@ -13,7 +13,7 @@ import type { Point } from '@/utils/utils';
 class RectAngle extends Polygon {
   type: PlotTypes;
 
-  fixPointCount: WithUndef<number>;
+  fixPointCount: number | undefined;
 
   map: any;
 

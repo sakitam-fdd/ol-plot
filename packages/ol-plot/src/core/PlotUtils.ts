@@ -8,10 +8,11 @@ import { getSize, getBottomLeft, getTopRight, buffer } from 'ol/extent';
 
 import { createVectorLayer, getLayerByLayerName } from '@/utils/layerUtils';
 import { BASE_LAYERNAME } from '@/constants';
-import type olPlot from '@/index';
+import type olPlot from '@/base';
 import PlotTextBox from '@/geometry/Text/PlotTextBox';
+import { annotationStyle } from './annotations';
 import StyleFactory from '../utils/factory';
-import * as Geometry from '../geometry';
+import { createShape } from './shapes';
 
 class PlotUtils {
   public map: any;
@@ -188,7 +189,7 @@ class PlotUtils {
    * @param color
    * @returns {string}
    */
-  getColor(color: string): WithUndef<string> {
+  getColor(color: string): string | undefined {
     try {
       const colorTarget = asArray(color);
       return asString(colorTarget);
@@ -302,7 +303,12 @@ class PlotUtils {
         if (olStyle_ instanceof Icon) {
           image.type = 'icon';
           image.image = {};
-          image.image.imageAnchor = olStyle_.getAnchor();
+          const anchor = olStyle_.getAnchor();
+          if (Array.isArray(anchor) && anchor.length === 2 && anchor.every(Number.isFinite)) {
+            image.image.imageAnchor = anchor;
+            image.image.imageAnchorXUnits = 'pixels';
+            image.image.imageAnchorYUnits = 'pixels';
+          }
           image.image.imageColor = olStyle_.getColor();
           image.image.imageSrc = olStyle_.getSrc();
           image.image.imgSize = olStyle_.getSize();
@@ -347,10 +353,11 @@ class PlotUtils {
    * @param feature
    * @returns {{fill: {fillColor: string, opacity: number}, stroke: *, image: *, text: *}}
    */
-  getStyleCode(feature) {
+  getStyleCode(feature, override?: Style) {
     try {
       if (feature && feature instanceof Feature) {
-        const style = this.getBaseStyle(feature);
+        const style = override ?? this.getBaseStyle(feature);
+        if (Array.isArray(style)) return style.map((item) => this.getStyleCode(feature, item));
         if (style && style instanceof Style) {
           // 填充颜色
           const fill = this.getFill_(style);
@@ -370,6 +377,7 @@ class PlotUtils {
           // 获取icon
           const icon = this.getImage_(style);
           return {
+            zIndex: style.getZIndex(),
             fill: fill
               ? {
                   fillColor: backgroundColor,
@@ -392,18 +400,30 @@ class PlotUtils {
    * 移除图层上所有的数据
    */
   removeAllFeatures() {
+    if (this.ctx.history) this.ctx.history.transaction(() => this.clearFeatures());
+    else this.clearFeatures();
+  }
+
+  private clearFeatures() {
     const layer = getLayerByLayerName(this.map, this.layerName);
     const overlays_ = this.map.getOverlays().getArray().slice();
     if (layer) {
       const source = layer.getSource() as VectorSource;
-      source.clear();
+      const clear = () =>
+        source
+          .getFeatures()
+          .filter((feature) => feature.get('isPlot'))
+          .forEach((feature) => source.removeFeature(feature));
+      if (this.ctx.history) this.ctx.history.transaction(clear);
+      else clear();
     }
     if (overlays_ && overlays_.length > 0) {
       for (let i = 0; i < overlays_.length; i += 1) {
-        if (overlays_[i] && overlays_[i].get('isPlotText')) {
-          const overlay = overlays_[i];
+        if (overlays_[i] && overlays_[i] instanceof PlotTextBox && overlays_[i].parent === this.ctx) {
+          const overlay = overlays_[i] as PlotTextBox;
+          overlay.recordPresence(false);
           this.map.removeOverlay(overlay);
-          if (overlay instanceof PlotTextBox) overlay.dispose();
+          overlay.dispose();
         }
       }
     }
@@ -416,9 +436,9 @@ class PlotUtils {
       .getArray()
       .slice()
       .forEach((overlay) => {
-        if (overlay.get('isPlotText')) {
+        if (overlay instanceof PlotTextBox && overlay.parent === this.ctx) {
           this.map.removeOverlay(overlay);
-          if (overlay instanceof PlotTextBox) overlay.dispose();
+          overlay.dispose();
         }
       });
   }
@@ -436,21 +456,27 @@ class PlotUtils {
         const features = source.getFeatures();
         if (features && features.length > 0) {
           features.forEach((feature) => {
-            if (feature && feature.getGeometry) {
+            if (feature?.get('isPlot') && feature.getGeometry) {
               const geom = feature.getGeometry();
               if (geom && geom.getCoordinates) {
                 const type = geom.getType();
                 const coordinates = geom.getCoordinates();
                 rFeatures.push({
                   type: 'Feature',
+                  id: feature.getId(),
                   geometry: {
                     type,
                     coordinates,
                   },
                   properties: {
                     type: feature.getGeometry().getPlotType(),
-                    style: this.getStyleCode(feature),
+                    annotation: feature.get('annotation'),
+                    style:
+                      feature.get('annotation') || feature.get('markerManagedStyle')
+                        ? undefined
+                        : this.getStyleCode(feature),
                     points: feature.getGeometry().getPoints(),
+                    params: feature.getGeometry().get('params')?.params,
                   },
                 });
               }
@@ -461,8 +487,8 @@ class PlotUtils {
     }
     const overlays_ = this.map.getOverlays().getArray();
     overlays_.forEach((overlay) => {
-      if (overlay.get('isPlotText')) {
-        const style_ = overlay.getStyle();
+      if (overlay instanceof PlotTextBox && overlay.parent === this.ctx) {
+        const style_: Record<string, unknown> = overlay.getStyle();
         style_.width = `${overlay.getWidth()}px`;
         style_.height = `${overlay.getHeight()}px`;
         rFeatures.push({
@@ -503,18 +529,39 @@ class PlotUtils {
           const _extents: number[][] = [];
           features.forEach((feature) => {
             if (feature && feature.geometry && feature.geometry.type !== 'PlotText') {
-              if (feature.properties.type && Geometry[feature.properties.type]) {
-                const feat = new Feature({
-                  geometry: new Geometry[feature.properties.type]([], feature.properties.points, feature.properties),
-                });
+              const props = feature.properties;
+              const shape =
+                this.ctx.plotDraw?.registry?.restore(props?.type, props?.points || [], props) ??
+                createShape(props?.type, props?.points || [], props);
+              if (shape) {
+                const feat = new Feature(shape);
+                if (feature.id !== undefined) feat.setId(feature.id);
+                if (props.attributes && typeof props.attributes === 'object') {
+                  Object.keys(props.attributes).forEach((key) => {
+                    if (!['geometry', 'isPlot', 'plotType', '__proto__', 'constructor', 'prototype'].includes(key))
+                      feat.set(key, props.attributes[key]);
+                  });
+                }
+                feat.set('plotType', props.type);
                 feat.set('isPlot', true);
                 const geometry = feat.getGeometry();
                 if (geometry) _extents.push(geometry.getExtent());
-                if (feature.properties.style) {
+                if (props.annotation) {
+                  feat.set('annotation', props.annotation);
+                  feat.setStyle(annotationStyle(props.annotation));
+                } else if (feature.properties.style) {
                   /* eslint new-cap: 0 */
-                  const style_ = new StyleFactory(feature.properties.style).style;
+                  const style_ = Array.isArray(props.style)
+                    ? props.style.map((item) => new StyleFactory(item).style)
+                    : new StyleFactory(props.style).style;
                   if (style_) {
                     feat.setStyle(style_);
+                  }
+                } else {
+                  const resolvedStyle = this.ctx.plotDraw?.registry?.resolveStyle(props.type, props);
+                  if (resolvedStyle) {
+                    feat.set('markerManagedStyle', true);
+                    feat.setStyle(resolvedStyle);
                   }
                 }
                 source.addFeature(feat);
@@ -536,6 +583,7 @@ class PlotUtils {
               );
               if (this.map && this.map instanceof Map && _plotText) {
                 this.map.addOverlay(_plotText);
+                _plotText.recordPresence(true);
               } else {
                 console.warn('未传入地图对象或者plotText创建失败！');
               }

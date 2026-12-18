@@ -4,22 +4,23 @@
 
 ## 运行时结构
 
-`new Plot(map, options)` 会创建三个长期实例：
+`new Plot(map, options)` 管理以下模块。
 
 | 模块 | 职责 | 生命周期出口 |
 | --- | --- | --- |
 | `PlotDraw` | 创建图形、管理绘制事件与临时地图交互 | `deactivate()` |
 | `PlotEdit` | 激活要素、控制点编辑与整体拖动 | `deactivate()` |
 | `PlotUtils` | 样式、查询、序列化、恢复与清理 | `destroy()` |
+| `PlotStore` | 监听正式矢量源并协调选择和历史 | `dispose()` |
 
 应用卸载时必须调用 `plot.destroy()`。新增事件、Interaction、Overlay、计时器或 DOM 节点时，需要在取消激活及销毁路径中成对释放。
 
 ## 几何数据流
 
 1. `PlotDraw.activate(type, params)` 选择符号并进入绘制状态。
-2. `createPlot()` 根据 `PlotTypes` 创建几何实例。
+2. `plotDraw.registry.create()` 解析内置和实例扩展，预览使用独立的临时图层。
 3. 几何类保存原始控制点，并在 `generate()` 中计算 OpenLayers 坐标。
-4. `drawEnd` 交付 `Feature`，随后清理绘制状态。
+4. 仅校验已确认控制点，先清理旧会话，再提交并触发 `drawEnd`。回调可切换工具。文本交付 Overlay。
 5. `PlotEdit.activate(feature)` 使用原始控制点建立编辑 Overlay。
 6. `PlotUtils.getFeatures()` 保存最终坐标、控制点、符号类型与样式；`addFeatures()` 负责恢复。
 

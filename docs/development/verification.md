@@ -27,7 +27,7 @@ pnpm test
 pnpm docs:build
 ```
 
-涉及 OpenLayers API、Interaction 或事件时，按 `.github/workflows/ci.yml` 的矩阵分别安装 `6.15.1`、`7.5.2`、`8.2.0`、`9.2.4`、`10.9.0`，对每个版本运行 SDK 类型检查与 `test:compat`。本地切换依赖不得提交 lockfile 的临时版本变化。
+涉及 OpenLayers API、Interaction 或事件时，按 `.github/workflows/ci.yml` 的矩阵分别安装 `6.15.0`、`6.15.1`、`7.5.2`、`8.2.0`、`9.2.4`、`10.9.0`、`10.11.0`，对每个版本运行 SDK 类型检查与 `test:compat`。本地切换依赖不得提交 lockfile 的临时版本变化。
 
 ## 浏览器验收
 
@@ -45,3 +45,27 @@ pnpm docs:build
 - 没有提交 `dist`、`.vitepress/cache`、`.vitepress/dist` 或 coverage。
 - 代码、公开类型、用户文档与 Demo 描述一致。
 - 未修改与任务无关的用户工作区内容。
+
+## 浏览器回归脚本
+
+先构建核心包、ol-plot-vue 和独立示例，再用 `pnpm --dir playground/single exec vite preview --host 127.0.0.1 --port 4517` 启动预览。按照 CI 的 browser 步骤安装 Playwright 和 Chromium，运行 `node scripts/browser-smoke.cjs`。可用 CHROME_PATH 指向本地浏览器，PLOT_URL 覆盖预览地址。脚本使用独立浏览器上下文，屏蔽在线底图请求。
+
+## 控件及子入口
+
+完成核心包构建后执行 `node scripts/check-sdk.cjs`，按 gzip 字节数检查完整包、核心、编辑器与样式预算，并检查仅导入 core 时没有控件 DOM 类名或面运算依赖。执行 `pnpm exec tsc --strict --noEmit --moduleResolution bundler --target es2020 --module esnext playground/single/src/index.ts playground/single/src/consumer-check.ts` 校验业务消费和公开声明。
+
+安装 Playwright 和 Chromium 后执行 `node scripts/browser-quality.cjs`。两个场景分别使用 3857 / zoom 4 / DPR 1 和 4326 / zoom 7 / 旋转 0.5 弧度 / DPR 2。预热后分别重复挂载销毁 250 次，强制 GC 后记录堆用量。断言卸载无残留节点、截图恢复到挂载前、重挂截图与首次挂载一致。此项为同轮截图比较，不替代跨版本视觉基线或长期泄漏测试。
+
+### 编辑、视图与跨版本截图
+
+- 构建 SDK 后运行 `node scripts/view-regression.cjs`。检查快速完成绘制、插入和拖动顶点、吸附与右键删除、批量事务回滚、跨投影粘贴和正常双击缩放。脚本捕获页面异常。
+- `node scripts/browser-parity.cjs /path/to/other/packages/ol-plot` 使用当前 SDK 的 OL 版本为对照。后续每个路径应提供 dist 和可解析的独立 ol 依赖。同一 Chromium 中渲染闭合曲线、尺寸文字和编号，480 × 320 图像中任一 RGB 通道差异超过 24 的像素必须少于 0.5%。只传当前包可检查画面非空，跨版本比较须传其他路径。
+- `node scripts/browser-quality.cjs` 另在 DPR 1 下循环 1000 次新建地图、绘制、编辑、取消和销毁。释放测试自身引用后通过 Chrome DevTools Protocol 强制回收并检查 Plot 实例和地图节点。此项不能覆盖实体触控设备或长时间运行的所有泄漏。
+
+### 浏览器全局包
+
+- 执行 `node scripts/browser-umd.cjs`，直接加载 OL 的 dist/ol.js 和本项目的 dist/ol-plot.js。可追加多个隔离的 packages/ol-plot 路径。测试先确认 OL 实际合成了双击，再检查远端点击不改变中心、分辨率和宿主交互状态，同时覆盖连续点绘、文本 Overlay、场景重建与销毁。OL 6 的全局包需从对应官方 release 的 dist.zip 解压，设置 `OL_RELEASES` 指向包含 v6.15.0-dist 或 v6.15.1-dist 的目录。
+
+### 两个实际示例的视图回归
+
+构建 SDK、Vue 包、独立示例和文档后运行 `bash scripts/browser-checks.sh`。脚本从 NODE_PATH 加载已安装的 Playwright，启动本地生产预览，退出时关闭预览。可用 PLOT_PORT 和 DOCS_PORT 指定空闲端口。已有预览时可直接设置 PLOT_URL 与 DOCS_URL 并运行 `node scripts/playground-view.cjs`，DOCS_URL 需指向完整示例页。检查覆盖三种宽度、完成点绘后快速点击远处、取消及重新激活时地图尺寸与控制点位置。文档页先清空初始图形，避免将正常吸附误判为视图漂移。

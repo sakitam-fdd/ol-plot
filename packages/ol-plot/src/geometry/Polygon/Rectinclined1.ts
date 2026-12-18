@@ -12,7 +12,7 @@ import type { Point } from '@/utils/utils';
 class Rectinclined extends $Polygon {
   type: PlotTypes;
 
-  fixPointCount: WithUndef<number>;
+  fixPointCount: number | undefined;
 
   map: any;
 

@@ -52,7 +52,33 @@
       "require": "./dist/*.css"
     },
     "./style.css": "./dist/ol-plot.css",
-    "./package.json": "./package.json"
+    "./package.json": "./package.json",
+    "./core": {
+      "types": "./dist/core.d.ts",
+      "import": "./dist/core.mjs"
+    },
+    "./editor": {
+      "types": "./dist/editor.d.ts",
+      "import": "./dist/editor.mjs"
+    },
+    "./topology": {
+      "types": "./dist/topology.d.ts",
+      "import": "./dist/topology.mjs"
+    },
+    "./export-map": {
+      "types": "./dist/export-map.d.ts",
+      "import": "./dist/export-map.mjs"
+    },
+    "./core.css": "./dist/core.css",
+    "./editor.css": "./dist/editor.css",
+    "./workflow": {
+      "types": "./dist/workflow.d.ts",
+      "import": "./dist/workflow.mjs"
+    },
+    "./markers": {
+      "types": "./dist/markers.d.ts",
+      "import": "./dist/markers.mjs"
+    }
   },
   "private": false,
   "sideEffects": [
@@ -66,7 +92,7 @@
   "scripts": {
     "clean": "rimraf dist",
     "dev": "vite build --mode watch",
-    "build": "vite build --mode production",
+    "build": "vite build --mode production && vite build --config modules.config.ts",
     "build:minify": "vite build --mode minify",
     "lint": "eslint --ext .js,.ts,.tsx src",
     "prettier": "prettier --parser=typescript --write **/*.{js,ts,md}",
@@ -81,16 +107,23 @@
   },
   "homepage": "https://github.com/sakitam-fdd/ol-plot#readme",
   "peerDependencies": {
-    "ol": ">=6.15.0 <11"
+    "ol": ">=6.15.0 <11",
+    "polygon-clipping": "^0.15.7"
   },
   "dependencies": {
     "autosize": "^6.0.1"
   },
   "devDependencies": {
     "ol": "^10.9.0",
+    "polygon-clipping": "0.15.7",
     "vite": "^4.4.7"
   },
   "publishConfig": {
     "access": "public"
+  },
+  "peerDependenciesMeta": {
+    "polygon-clipping": {
+      "optional": true
+    }
   }
 }

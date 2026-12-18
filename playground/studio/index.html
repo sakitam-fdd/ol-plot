@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="light dark" />
+    <script>
+      (function () {
+        try {
+          var saved = localStorage.getItem('ol-plot-studio-theme');
+          if (saved === 'light' || saved === 'dark') {
+            var meta = document.querySelector('meta[name="color-scheme"]');
+            if (meta) meta.setAttribute('content', saved);
+          }
+        } catch (e) {}
+      })();
+    </script>
+    <title>OL Plot 应急与地理态势标绘工作台</title>
+  </head>
+  <body>
+    <div id="root"></div>
+  </body>
+</html>

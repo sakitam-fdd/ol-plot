@@ -10,7 +10,7 @@ import type { Point as TPoint } from '@/utils/utils';
 class Pennant extends Point {
   type: PlotTypes;
 
-  fixPointCount: WithUndef<number>;
+  fixPointCount: number | undefined;
 
   map: any;
 

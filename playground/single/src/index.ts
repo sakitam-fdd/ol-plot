@@ -1,3 +1,4 @@
+import { workbench } from './workbench';
 import 'ol/ol.css';
 import 'ol-plot/style.css';
 import './style.css';
@@ -10,7 +11,7 @@ import OSM from 'ol/source/OSM.js';
 import { fromLonLat } from 'ol/proj.js';
 import { asArray } from 'ol/color.js';
 import { Circle as CircleStyle, Fill, Stroke, Style } from 'ol/style.js';
-import Plot, { PlotTypes, type PlotSerializedFeature } from 'ol-plot';
+import Plot, { PlotTypes, registerDrawingShapes, type PlotSerializedFeature } from 'ol-plot';
 
 type GeometryKind = 'point' | 'line' | 'area';
 
@@ -72,6 +73,20 @@ const toolGroups = [
       [PlotTypes.TEXTAREA, '文本框'],
     ],
   },
+  {
+    label: '绘制扩展',
+    items: [
+      ['RegularPolygon', '正六边形'],
+      ['RoundedRectangle', '圆角矩形'],
+      ['Star', '星形'],
+      ['Annulus', '圆环'],
+      ['AnnularSector', '环形扇区'],
+      ['BezierCurve', '贝塞尔曲线'],
+      ['GreatCircle', '大圆弧线'],
+      ['MultiPolygon', '多部件面'],
+      ['MultiLineString', '多部件线'],
+    ],
+  },
 ] as const;
 
 const map = new Map({
@@ -80,7 +95,8 @@ const map = new Map({
   view: new View({ center: fromLonLat([105, 35]), zoom: 4.5 }),
 });
 
-const plot = new Plot(map, { pointTolerance: 5, zIndex: 30 });
+const plot = new Plot(map, { historyLimit: 100, pointTolerance: 5, zIndex: 30 });
+registerDrawingShapes(plot.plotDraw.registry);
 const toolRoot = document.querySelector<HTMLElement>('#tools');
 const activeTool = document.querySelector<HTMLElement>('#active-tool');
 const featureCount = document.querySelector<HTMLElement>('#feature-count');
@@ -117,9 +133,7 @@ function colorToHex(color: unknown, fallback: string) {
   if (!color) return fallback;
   try {
     const [red, green, blue] = asArray(color as string);
-    return `#${[red, green, blue]
-      .map((channel) => Math.round(channel).toString(16).padStart(2, '0'))
-      .join('')}`;
+    return `#${[red, green, blue].map((channel) => Math.round(channel).toString(16).padStart(2, '0')).join('')}`;
   } catch {
     return fallback;
   }
@@ -144,8 +158,8 @@ function resolveStyle(feature: Feature) {
 function getGeometryKind(feature: Feature): GeometryKind | null {
   const type = feature.getGeometry()?.getType();
   if (type === 'Point') return 'point';
-  if (type === 'LineString') return 'line';
-  if (type === 'Polygon') return 'area';
+  if (type === 'LineString' || type === 'MultiLineString') return 'line';
+  if (type === 'Polygon' || type === 'MultiPolygon') return 'area';
   return null;
 }
 
@@ -165,7 +179,13 @@ function readStyle(feature: Feature) {
 function syncStyleControls() {
   if (styleKind) {
     styleKind.textContent =
-      selectedKind === 'point' ? '点样式' : selectedKind === 'line' ? '线样式' : selectedKind === 'area' ? '面样式' : '未选择';
+      selectedKind === 'point'
+        ? '点样式'
+        : selectedKind === 'line'
+        ? '线样式'
+        : selectedKind === 'area'
+        ? '面样式'
+        : '未选择';
   }
   if (fillControls) fillControls.hidden = selectedKind === 'line';
   if (pointControls) pointControls.hidden = selectedKind !== 'point';
@@ -210,12 +230,14 @@ function applyStyle() {
   if (!selectedFeature || !selectedKind) return;
   const fill = new Fill({ color: rgba(styleState.fillColor, styleState.fillOpacity) });
   const stroke = new Stroke({ color: styleState.strokeColor, width: styleState.strokeWidth });
-  selectedFeature.setStyle(
+  plot.store.setStyle(
+    selectedFeature,
     new Style(
       selectedKind === 'point'
         ? { image: new CircleStyle({ radius: styleState.pointSize, fill, stroke }) }
         : { fill: selectedKind === 'area' ? fill : undefined, stroke },
     ),
+    300,
   );
   syncStyleControls();
   setStatus('样式编辑', '颜色、边框与大小已更新，并会随场景快照保存');
@@ -230,6 +252,25 @@ function setStatus(label: string, message: string) {
   if (notice) notice.textContent = message;
 }
 
+const bench = workbench(
+  map,
+  plot,
+  document.querySelector('#tools')!,
+  () => {
+    selectFeature(null);
+    updateCount();
+  },
+  () => selectedFeature,
+  (diamond) => {
+    document.querySelectorAll('.tools button').forEach((item) => item.classList.remove('active'));
+    if (cancelDrawButton) cancelDrawButton.disabled = false;
+    if (diamond === 'dimension') setStatus('尺寸线', '双击结束，按地图单位标注长度');
+    else if (diamond === 'hole') setStatus('多边形挖孔', '在所选面内部绘制孔洞，双击结束');
+    else if (diamond === 'part') setStatus('追加部件', '继续绘制新部件并合并到当前要素，双击结束');
+    else if (diamond) setStatus('插件菱形', '依次选择中心和顶点');
+    else setStatus('网格折线', '按 100000 地图单位取整，双击结束');
+  },
+);
 toolGroups.forEach((group, groupIndex) => {
   const section = document.createElement('section');
   const heading = document.createElement('h2');
@@ -242,11 +283,23 @@ toolGroups.forEach((group, groupIndex) => {
     button.innerHTML = `<span>${String(groupIndex * 10 + itemIndex + 1).padStart(2, '0')}</span>${label}`;
     button.addEventListener('click', () => {
       plot.plotEdit.deactivate();
-      plot.plotDraw.activate(type);
+      bench.clear();
+      plot.plotDraw.activate(type, {
+        showVertices: true,
+        snap: {
+          intersection: true,
+          axis: true,
+          extension: true,
+          vertex: true,
+          edge: true,
+          midpoint: true,
+          closure: type === PlotTypes.POLYGON || type === 'MultiPolygon',
+        },
+      });
       selectFeature(null);
       if (cancelDrawButton) cancelDrawButton.disabled = false;
       document.querySelectorAll('.tools button').forEach((item) => item.classList.toggle('active', item === button));
-      setStatus(label, '在地图上依次点击控制点；自由图形请双击或再次单击结束');
+      setStatus(label, '地图聚焦后可按 Enter 完成、Backspace 撤点、Esc 取消');
     });
     section.appendChild(button);
   });
@@ -269,23 +322,25 @@ plot.plotEdit.on('activePlotChange', () => setEditing(true));
 plot.plotEdit.on('deactivatePlot', () => setEditing(false));
 
 map.on('singleclick', (event) => {
-  if (plot.plotDraw.isDrawing()) return;
+  if (plot.plotDraw.shouldIgnoreMapEvent(event)) return;
   const feature = map.forEachFeatureAtPixel(event.pixel, (candidate) => candidate);
+  if (bench?.click(feature instanceof Feature ? feature : undefined, event.originalEvent as MouseEvent)) return;
   if (feature?.get('isPlot') && feature instanceof Feature) {
+    if (feature.get('locked')) plot.plotEdit.deactivate();
     selectFeature(feature);
     plot.plotEdit.activate(feature);
-    setEditing(true);
+    setEditing(plot.plotEdit.activePlot === feature);
   } else {
     selectFeature(null);
     plot.plotEdit.deactivate();
   }
 });
 
-cancelDrawButton?.addEventListener('click', () => {
-  if (!plot.plotDraw.isDrawing()) return;
-  plot.plotDraw.deactivate();
+cancelDrawButton?.addEventListener('click', () => plot.plotDraw.cancel());
+
+plot.plotDraw.on('drawCancel', () => {
   document.querySelectorAll('.tools button').forEach((item) => item.classList.remove('active'));
-  cancelDrawButton.disabled = true;
+  if (cancelDrawButton) cancelDrawButton.disabled = true;
   setStatus('未选择', '已取消当前绘制，地图交互已恢复');
 });
 
@@ -331,6 +386,7 @@ document.querySelectorAll<HTMLButtonElement>('[data-preset]').forEach((button) =
 document.querySelector('#clear')?.addEventListener('click', () => {
   plot.plotDraw.deactivate();
   plot.plotEdit.deactivate();
+  bench.clear();
   plot.plotUtils.removeAllFeatures();
   selectFeature(null);
   if (cancelDrawButton) cancelDrawButton.disabled = true;
@@ -339,7 +395,7 @@ document.querySelector('#clear')?.addEventListener('click', () => {
 });
 
 saveButton?.addEventListener('click', () => {
-  savedScene = plot.plotUtils.getFeatures() as PlotSerializedFeature[];
+  savedScene = plot.exportScene(['name', 'group', 'locked', 'lockedVertices']).features as PlotSerializedFeature[];
   try {
     localStorage.setItem(storageKey, JSON.stringify(savedScene));
   } catch {
@@ -363,8 +419,11 @@ restoreButton?.addEventListener('click', () => {
   }
   plot.plotDraw.deactivate();
   plot.plotEdit.deactivate();
-  plot.plotUtils.removeAllFeatures();
-  plot.plotUtils.addFeatures(snapshot);
+  bench.clear();
+  plot.history.transaction(() => {
+    plot.plotUtils.removeAllFeatures();
+    plot.plotUtils.addFeatures(snapshot);
+  });
   selectFeature(null);
   if (cancelDrawButton) cancelDrawButton.disabled = true;
   setStatus('场景已恢复', `已恢复 ${snapshot.length} 个图形及其样式`);
@@ -389,4 +448,11 @@ try {
   savedScene = [];
 }
 
-window.addEventListener('beforeunload', () => plot.destroy(), { once: true });
+window.addEventListener(
+  'beforeunload',
+  () => {
+    bench.destroy();
+    plot.destroy();
+  },
+  { once: true },
+);

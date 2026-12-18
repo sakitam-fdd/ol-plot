@@ -11,7 +11,7 @@ import type { Point } from '@/utils/utils';
 class Polygon extends $Polygon {
   type: PlotTypes;
 
-  fixPointCount: WithUndef<number>;
+  fixPointCount: number | undefined;
 
   map: any;
 

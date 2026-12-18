@@ -83,7 +83,7 @@
   import Plot from 'ol-plot';
   import type Map from 'ol/Map';
 
-  import { defineComponent, ref, onMounted, shallowRef, reactive, watch } from 'vue-demi';
+  import { defineComponent, ref, onBeforeUnmount, shallowRef, reactive, watch } from 'vue-demi';
   import type { PropType } from 'vue-demi';
   import ColorPicker from './ColorPicker/index.vue';
 
@@ -385,7 +385,7 @@
        */
       const changeSelectedItem = (item: any) => {
         selected.value = item.alias;
-        if (item.alias) {
+        if (item.alias && plot.value) {
           plot.value.plotEdit.deactivate();
           plot.value.plotDraw.activate(item.alias);
         } else {
@@ -473,7 +473,7 @@
        * @param event
        */
       const handleClick = (event: any) => {
-        if (!props.map) return;
+        if (!props.map || plot.value?.plotDraw.shouldIgnoreMapEvent(event)) return;
         const feature = props.map.forEachFeatureAtPixel(event.pixel, (f: any) => f);
         if (feature && feature.get('isPlot') && !plot.value.plotDraw.isDrawing()) {
           plot.value.plotEdit.activate(feature);
@@ -493,7 +493,7 @@
           /* eslint new-cap: 0 */
           plot.value = new Plot(props.map, {
             zIndex: 999,
-            zoomToExtent: true,
+            zoomToExtent: false,
           });
 
           const plotStyle = new Plot.StyleFactory({
@@ -520,21 +520,30 @@
           plot.value.plotDraw.drawLayer.setStyle(plotStyle.style);
           plot.value.plotDraw.on('drawEnd', onDrawEnd);
           plot.value.on('activeTextArea', activeTextArea);
-          plot.value.on('deactivateTextArea', activeTextArea);
+          plot.value.on('deactivateTextArea', clearTextArea);
           map.un('click', handleClick);
           map.on('click', handleClick);
         }
       }
 
-      if (props.map) {
-        init();
+      function clearTextArea() {
+        currentTextArea.value = null;
+        if (selected.value === 'TextArea') selected.value = '';
       }
 
-      onMounted(() => {
-        if (props.map) {
-          init();
-        }
-      });
+      function release(map?: Map) {
+        map?.un('click', handleClick);
+        plot.value?.destroy();
+        plot.value = undefined;
+        currentTextArea.value = null;
+        selected.value = '';
+      }
+
+      watch(() => props.map, (_, previous) => {
+        release(previous);
+        init();
+      }, { immediate: true });
+      onBeforeUnmount(() => release(props.map));
 
       const closeFunc = () => {
         emit('close');

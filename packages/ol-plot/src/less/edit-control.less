@@ -1,0 +1,69 @@
+.ol-plot-selection-mask,
+.ol-plot-selection-frame {
+  position: absolute;
+  inset: 0;
+  z-index: 20;
+  touch-action: none;
+}
+.ol-plot-selection-mask {
+  cursor: crosshair;
+  background: #116aff0a;
+}
+.ol-plot-selection-frame {
+  pointer-events: none;
+  border: 2px dashed #116aff;
+  background: #116aff14;
+}
+.ol-plot-selection-frame button {
+  pointer-events: auto;
+  position: absolute;
+  right: -18px;
+  top: -39px;
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  background: #143ca3;
+  color: white;
+  touch-action: none;
+  font-size: 20px;
+}
+.ol-plot-selection-frame button + button {
+  top: auto;
+  bottom: -39px;
+}
+.ol-plot-selection-frame button:focus-visible {
+  outline: 3px solid orange;
+}
+.ol-plot-selection-frame button.ol-plot-pivot {
+  transform: translate(-50%, -50%);
+  right: auto;
+  bottom: auto;
+  background: #fff;
+  color: #143ca3;
+  cursor: move;
+}
+.ol-plot-selection-frame button.ol-plot-pivot + button {
+  top: -39px;
+  bottom: auto;
+}
+@media (pointer: coarse) {
+  .ol-plot-selection-frame button {
+    width: 44px;
+    height: 44px;
+  }
+  .ol-plot-selection-frame button.ol-plot-pivot + button {
+    top: -48px;
+  }
+  .ol-plot-selection-frame button:last-child {
+    bottom: -48px;
+  }
+  .plot-helper-control-point-div::after,
+  .ol-plot-text-editor-resize::after {
+    content: '';
+    position: absolute;
+    inset: -12px;
+  }
+}
+.ol-viewport .ol-plot-selection-frame canvas[hidden] {
+  display: none;
+}

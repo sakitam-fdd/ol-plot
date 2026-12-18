@@ -1,5 +1,6 @@
 <script setup lang="ts">
   import { computed, onBeforeUnmount, onMounted, reactive, ref, shallowRef } from 'vue';
+  import { workbench } from '../../../../playground/single/src/workbench';
   import Feature from 'ol/Feature';
   import Map from 'ol/Map';
   import View from 'ol/View';
@@ -8,9 +9,9 @@
   import { fromLonLat } from 'ol/proj';
   import { Circle as CircleStyle, Fill, Stroke, Style } from 'ol/style';
   import { asArray } from 'ol/color';
-  import Plot, { PlotTypes, type PlotSerializedFeature } from 'ol-plot';
+  import Plot, { PlotTypes, registerDrawingShapes, type PlotSerializedFeature } from 'ol-plot';
 
-  type ToolItem = readonly [PlotTypes, string, string?];
+  type ToolItem = readonly [string, string, string?];
   type GeometryKind = 'point' | 'line' | 'area';
 
   interface DemoStyle {
@@ -23,13 +24,17 @@
 
   const target = ref<HTMLElement>();
   const map = shallowRef<Map>();
+  const actions = ref<HTMLElement>();
+  let bench: ReturnType<typeof workbench> | undefined;
+  let releaseShapes: (() => void) | undefined;
   const plot = shallowRef<Plot>();
-  const activeType = ref<PlotTypes | null>(null);
+  const activeType = ref<string | null>(null);
   const panelMode = ref<'tools' | 'style'>('tools');
   const selectedFeature = shallowRef<Feature | null>(null);
   const isEditing = ref(false);
   const hasSavedScene = ref(false);
   const featureCount = ref(0);
+  const showGuideTour = ref(false);
   const notice = ref('选择一种符号，然后在地图上点击控制点');
   const styleState = reactive<DemoStyle>({
     fillColor: '#635bff',
@@ -91,10 +96,24 @@
         [PlotTypes.TEXTAREA, '文本框', '拖拽框选文本区域'],
       ],
     },
+    {
+      label: '绘制扩展',
+      items: [
+        ['RegularPolygon', '正六边形', '中心 + 顶点'],
+        ['RoundedRectangle', '圆角矩形', '对角两点'],
+        ['Star', '星形', '中心 + 外顶点'],
+        ['Annulus', '圆环', '圆心 + 外半径点'],
+        ['AnnularSector', '环形扇区', '圆心 + 起止半径点'],
+        ['BezierCurve', '贝塞尔曲线', '依次点击 3–4 个控制点'],
+        ['GreatCircle', '大圆弧线', '起点 + 终点'],
+        ['MultiPolygon', '多部件面', '单击加点，双击结束，可用工作台追加部件或挖孔'],
+        ['MultiLineString', '多部件线', '单击加点，双击结束，可用工作台追加部件'],
+      ],
+    },
   ];
 
   const tipByType = computed(() => {
-    const mapTips = new Map<PlotTypes, string>();
+    const mapTips = new Map<string, string>();
     for (const group of groups) {
       for (const [type, , tip] of group.items) {
         if (tip) mapTips.set(type, tip);
@@ -104,6 +123,9 @@
   });
 
   const activeLabel = computed(() => {
+    if (activeType.value === 'GridDiamond') return '插件菱形';
+    if (activeType.value === 'hole') return '多边形挖孔';
+    if (activeType.value === 'part') return '追加部件';
     for (const group of groups) {
       const item = group.items.find(([type]) => type === activeType.value);
       if (item) return item[1];
@@ -114,8 +136,8 @@
   const selectedKind = computed<GeometryKind | null>(() => {
     const type = selectedFeature.value?.getGeometry()?.getType();
     if (type === 'Point') return 'point';
-    if (type === 'LineString') return 'line';
-    if (type === 'Polygon') return 'area';
+    if (type === 'LineString' || type === 'MultiLineString') return 'line';
+    if (type === 'Polygon' || type === 'MultiPolygon') return 'area';
     return null;
   });
 
@@ -125,6 +147,42 @@
     if (selectedKind.value === 'area') return '面样式';
     return '未选择图形';
   });
+
+  const guideMeta = computed(() => {
+    if (activeType.value) {
+      return {
+        badge: `标绘中 · ${activeLabel.value}`,
+        tone: 'info' as const,
+        hint:
+          tipByType.value.get(activeType.value) ??
+          '依次点击地图确认控制点，右键回退，双击或点击“完成”结束绘制',
+      };
+    }
+    if (isEditing.value || selectedFeature.value) {
+      return {
+        badge: '编辑模式',
+        tone: 'success' as const,
+        hint: '拖拽主体或圆形顶点微调几何；方向键可微移，右侧可调配色，或使用工具区“挖孔 / 追加部件”',
+      };
+    }
+    return {
+      badge: '待命就绪',
+      tone: 'neutral' as const,
+      hint: '从左侧挑选内置或扩展符号，或直接单击地图已有图形编辑',
+    };
+  });
+
+  function finishDrawing() {
+    if (!plot.value || !plot.value.plotDraw.isDrawing()) return;
+    plot.value.plotDraw.finish();
+  }
+
+  function exitEditing() {
+    plot.value?.plotEdit.deactivate();
+    isEditing.value = false;
+    selectFeature(null, false);
+    notice.value = '已退出编辑状态';
+  }
 
   function colorToHex(color: unknown, fallback: string) {
     if (!color) return fallback;
@@ -199,7 +257,7 @@
             stroke,
           },
     );
-    feature.setStyle(style);
+    plot.value?.store.setStyle(feature,style,300);
     notice.value = `${selectedKindLabel.value}已更新，并会随场景快照保存`;
   }
 
@@ -213,10 +271,22 @@
     featureCount.value = plot.value?.plotUtils.getFeatures().length ?? 0;
   }
 
-  function activate(type: PlotTypes) {
+  function activate(type: string) {
     if (!plot.value) return;
     plot.value.plotEdit.deactivate();
-    plot.value.plotDraw.activate(type);
+    bench?.clear();
+    plot.value.plotDraw.activate(type, {
+      showVertices: true,
+      snap: {
+        intersection: true,
+        axis: true,
+        extension: true,
+        vertex: true,
+        midpoint: true,
+        edge: true,
+        closure: type === PlotTypes.POLYGON || type === 'MultiPolygon',
+      },
+    });
     selectFeature(null, false);
     activeType.value = type;
     panelMode.value = 'tools';
@@ -225,9 +295,7 @@
 
   function cancelDrawing() {
     if (!plot.value || !plot.value.plotDraw.isDrawing()) return;
-    plot.value.plotDraw.deactivate();
-    activeType.value = null;
-    notice.value = '已取消当前绘制，地图交互已恢复';
+    plot.value.plotDraw.cancel();
   }
 
   function activateSelected() {
@@ -259,7 +327,7 @@
 
   function saveScene() {
     if (!plot.value) return;
-    savedScene = plot.value.plotUtils.getFeatures() as PlotSerializedFeature[];
+    savedScene = plot.value.exportScene(['name','group','locked','lockedVertices']).features as PlotSerializedFeature[];
     try {
       localStorage.setItem(storageKey, JSON.stringify(savedScene));
       hasSavedScene.value = true;
@@ -285,8 +353,11 @@
     }
     plot.value.plotDraw.deactivate();
     plot.value.plotEdit.deactivate();
-    plot.value.plotUtils.removeAllFeatures();
-    plot.value.plotUtils.addFeatures(snapshot);
+    bench?.clear();
+    plot.value.history.transaction(() => {
+      plot.value?.plotUtils.removeAllFeatures();
+      plot.value?.plotUtils.addFeatures(snapshot);
+    });
     selectedFeature.value = null;
     activeType.value = null;
     isEditing.value = false;
@@ -296,6 +367,7 @@
   }
 
   function clearAll() {
+    bench?.clear();
     if (!plot.value) return;
     plot.value.plotDraw.deactivate();
     plot.value.plotEdit.deactivate();
@@ -383,9 +455,32 @@
       ],
       view: new View({ center: fromLonLat([116.55, 39.86]), zoom: 8 }),
     });
-    const plotInstance = new Plot(mapInstance, { pointTolerance: 5, zIndex: 20 });
+    const plotInstance = new Plot(mapInstance, { historyLimit: 100, pointTolerance: 5, zIndex: 20 });
+    releaseShapes = registerDrawingShapes(plotInstance.plotDraw.registry);
     map.value = mapInstance;
     plot.value = plotInstance;
+    bench = workbench(mapInstance, plotInstance, actions.value!, () => {
+      selectFeature(null);
+      updateCount();
+    }, () => selectedFeature.value, (diamond) => {
+      if (diamond === 'dimension') {
+        activeType.value = PlotTypes.POLYLINE;
+        notice.value = '尺寸线，双击结束，按地图单位标注长度';
+        return;
+      }
+      if (diamond === 'hole') {
+        activeType.value = 'hole';
+        notice.value = '在所选多边形内部绘制孔洞，双击结束';
+        return;
+      }
+      if (diamond === 'part') {
+        activeType.value = 'part';
+        notice.value = '继续绘制新部件以合并到当前要素，双击结束';
+        return;
+      }
+      activeType.value = diamond?'GridDiamond':PlotTypes.POLYLINE;
+      notice.value = diamond?'插件菱形，依次选择中心和顶点':'网格折线按 100000 地图单位取整，双击结束';
+    });
 
     try {
       const stored = localStorage.getItem(storageKey);
@@ -394,6 +489,11 @@
     } catch {
       savedScene = [];
     }
+
+    plotInstance.plotDraw.on('drawCancel', () => {
+      activeType.value = null;
+      notice.value = '已取消当前绘制，地图交互已恢复';
+    });
 
     plotInstance.plotDraw.on('drawEnd', (event) => {
       activeType.value = null;
@@ -414,12 +514,14 @@
     });
 
     mapInstance.on('singleclick', (event) => {
-      if (plotInstance.plotDraw.isDrawing()) return;
+      if (plotInstance.plotDraw.shouldIgnoreMapEvent(event)) return;
       const feature = mapInstance.forEachFeatureAtPixel(event.pixel, (candidate) => candidate);
+      if (bench?.click(feature instanceof Feature ? feature : undefined,event.originalEvent as MouseEvent)) return;
       if (feature?.get('isPlot') && feature instanceof Feature) {
+        if (feature.get('locked')) plotInstance.plotEdit.deactivate();
         selectFeature(feature);
         plotInstance.plotEdit.activate(feature);
-        isEditing.value = true;
+        isEditing.value = plotInstance.plotEdit.activePlot === feature;
       } else {
         selectFeature(null, false);
         plotInstance.plotEdit.deactivate();
@@ -427,9 +529,12 @@
     });
 
     seedDemo();
+    plotInstance.history.clear();
   });
 
   onBeforeUnmount(() => {
+    bench?.destroy();
+    releaseShapes?.();
     plot.value?.destroy();
     map.value?.setTarget(undefined);
   });
@@ -462,7 +567,8 @@
           样式<span v-if="selectedFeature" class="selection-dot" aria-label="已选择图形"></span>
         </button>
       </div>
-      <div v-if="panelMode === 'tools'" class="tool-scroll">
+      <div v-show="panelMode === 'tools'" class="tool-scroll">
+        <div ref="actions" class="extra-tools"></div>
         <div v-for="group in groups" :key="group.label" class="tool-group">
           <p>{{ group.label }}</p>
           <button
@@ -478,7 +584,7 @@
           </button>
         </div>
       </div>
-      <div v-else class="style-editor">
+      <div v-if="panelMode !== 'tools'" class="style-editor">
         <div v-if="!selectedFeature" class="empty-selection">
           <span aria-hidden="true">◎</span>
           <strong>选择一个图形</strong>
@@ -573,7 +679,7 @@
     </aside>
 
     <section class="map-stage">
-      <div ref="target" class="map-target" aria-label="可交互标绘地图"></div>
+      <div ref="target" class="map-target" tabindex="0" aria-label="可交互标绘地图"></div>
       <div class="map-status">
         <div>
           <span>当前工具</span>
@@ -584,7 +690,80 @@
           <strong>{{ featureCount }}</strong>
         </div>
       </div>
-      <p class="map-notice">{{ notice }}</p>
+      <div class="guide-dock">
+        <div v-if="showGuideTour" class="guide-tour" role="region" aria-label="四步操作指引">
+          <div class="guide-tour-head">
+            <strong>四步快速上手 OL Plot</strong>
+            <button type="button" class="guide-btn ghost" @click="showGuideTour = false">收起</button>
+          </div>
+          <div class="guide-tour-grid">
+            <div class="guide-step">
+              <strong>1. 标绘符号</strong>
+              <span>选择左侧 29 种内置符号或 9 项扩展/多部件图形在地图上打点。</span>
+            </div>
+            <div class="guide-step">
+              <strong>2. 微调与样式</strong>
+              <span>单击图形开启顶点吸附与手柄，可在“样式”面板更改配色和线宽。</span>
+            </div>
+            <div class="guide-step">
+              <strong>3. 工作台高阶编辑</strong>
+              <span>支持框选旋转缩放、多边形挖孔、追加部件与面布尔运算。</span>
+            </div>
+            <div class="guide-step">
+              <strong>4. 序列化与出图</strong>
+              <span>支持场景保存/恢复、JSON 复制，以及高清 PNG 导出。</span>
+            </div>
+          </div>
+          <div class="guide-tour-actions">
+            <button type="button" class="guide-btn primary" @click="activate(PlotTypes.ATTACK_ARROW)">
+              画进攻箭头
+            </button>
+            <button type="button" class="guide-btn" @click="panelMode = 'style'">打开样式</button>
+          </div>
+        </div>
+
+        <div class="guide-strip" aria-label="操作引导提示条">
+          <div class="guide-main">
+            <span class="guide-pill" :data-tone="guideMeta.tone">{{ guideMeta.badge }}</span>
+            <div class="guide-copy" role="status" aria-live="polite">
+              <strong class="guide-notice">{{ notice }}</strong>
+              <span class="guide-hint">{{ guideMeta.hint }}</span>
+            </div>
+          </div>
+          <div class="guide-actions">
+            <span v-if="activeType" class="guide-kbds">
+              <kbd>右键</kbd> 撤回 · <kbd>双击</kbd> 结束 · <kbd>Esc</kbd> 取消
+            </span>
+            <button
+              v-if="activeType"
+              type="button"
+              class="guide-btn primary"
+              @click="finishDrawing"
+            >
+              完成
+            </button>
+            <button v-if="activeType" type="button" class="guide-btn" @click="cancelDrawing">
+              取消
+            </button>
+            <button
+              v-if="!activeType && (isEditing || selectedFeature)"
+              type="button"
+              class="guide-btn"
+              @click="exitEditing"
+            >
+              退出编辑
+            </button>
+            <button
+              type="button"
+              class="guide-btn"
+              :aria-pressed="showGuideTour"
+              @click="showGuideTour = !showGuideTour"
+            >
+              指引
+            </button>
+          </div>
+        </div>
+      </div>
     </section>
   </div>
 </template>
@@ -593,7 +772,7 @@
   .playground-shell {
     display: grid;
     grid-template-columns: 240px minmax(0, 1fr);
-    min-height: 620px;
+    height: 620px;
     overflow: hidden;
     border: 1px solid var(--vp-c-divider);
     border-radius: 24px;
@@ -969,21 +1148,169 @@
     margin-top: 2px;
     font-size: 14px;
   }
-  .map-notice {
+  .guide-dock {
     position: absolute;
-    right: 18px;
-    bottom: 18px;
-    left: 18px;
-    width: fit-content;
-    max-width: calc(100% - 36px);
-    margin: 0;
-    padding: 9px 13px;
-    border-radius: 10px;
-    background: rgba(255, 255, 255, 0.9);
-    color: #2a2d3c;
+    right: 16px;
+    bottom: 26px;
+    left: 16px;
+    z-index: 4;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    pointer-events: none;
+  }
+  .guide-tour {
+    pointer-events: auto;
+    padding: 12px 14px;
+    border: 1px solid var(--vp-c-divider);
+    border-radius: 12px;
+    background: color-mix(in srgb, var(--vp-c-bg) 94%, transparent);
+    color: var(--vp-c-text-1);
+    box-shadow: 0 12px 32px rgba(15, 23, 42, 0.16);
+    backdrop-filter: blur(12px);
+  }
+  .guide-tour-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 8px;
     font-size: 12px;
-    box-shadow: 0 8px 24px rgba(15, 20, 30, 0.12);
-    backdrop-filter: blur(10px);
+  }
+  .guide-tour-grid {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 8px;
+  }
+  .guide-step {
+    padding: 8px 10px;
+    border: 1px solid var(--vp-c-divider);
+    border-radius: 8px;
+    background: var(--vp-c-bg-soft);
+    font-size: 11px;
+    line-height: 1.45;
+  }
+  .guide-step strong {
+    display: block;
+    margin-bottom: 2px;
+    color: var(--vp-c-text-1);
+  }
+  .guide-step span {
+    color: var(--vp-c-text-2);
+  }
+  .guide-tour-actions {
+    display: flex;
+    gap: 8px;
+    margin-top: 8px;
+  }
+  .guide-strip {
+    pointer-events: auto;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px 12px;
+    padding: 9px 12px;
+    border: 1px solid var(--vp-c-divider);
+    border-radius: 12px;
+    background: color-mix(in srgb, var(--vp-c-bg) 92%, transparent);
+    color: var(--vp-c-text-1);
+    box-shadow: 0 8px 24px rgba(15, 23, 42, 0.14);
+    backdrop-filter: blur(12px);
+  }
+  .guide-main {
+    display: flex;
+    flex: 1 1 260px;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
+  }
+  .guide-pill {
+    flex: none;
+    padding: 3px 9px;
+    border: 1px solid var(--vp-c-divider);
+    border-radius: 999px;
+    background: var(--vp-c-bg-soft);
+    color: var(--vp-c-text-1);
+    font-size: 11px;
+    font-weight: 600;
+    white-space: nowrap;
+  }
+  .guide-pill[data-tone='info'] {
+    border-color: color-mix(in srgb, var(--vp-c-brand-1) 35%, transparent);
+    background: color-mix(in srgb, var(--vp-c-brand-1) 12%, transparent);
+    color: var(--vp-c-brand-1);
+  }
+  .guide-pill[data-tone='success'] {
+    border-color: rgba(16, 185, 129, 0.35);
+    background: rgba(16, 185, 129, 0.12);
+    color: #059669;
+  }
+  .guide-copy {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    font-size: 12px;
+    line-height: 1.35;
+  }
+  .guide-notice {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-weight: 600;
+    color: var(--vp-c-text-1);
+  }
+  .guide-hint {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 11px;
+    color: var(--vp-c-text-2);
+  }
+  .guide-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+  }
+  .guide-kbds {
+    font-size: 11px;
+    color: var(--vp-c-text-2);
+    white-space: nowrap;
+  }
+  .guide-kbds kbd {
+    padding: 1px 5px;
+    border: 1px solid var(--vp-c-divider);
+    border-radius: 4px;
+    background: var(--vp-c-bg-soft);
+    font-size: 10px;
+  }
+  .guide-btn {
+    min-height: 26px;
+    padding: 3px 9px;
+    border: 1px solid var(--vp-c-divider);
+    border-radius: 7px;
+    background: var(--vp-c-bg-soft);
+    color: var(--vp-c-text-1);
+    font-size: 11px;
+    font-weight: 500;
+    cursor: pointer;
+    transition: background-color 0.15s ease, border-color 0.15s ease;
+  }
+  .guide-btn:hover {
+    border-color: var(--vp-c-brand-1);
+  }
+  .guide-btn:focus-visible {
+    outline: 2px solid var(--vp-c-brand-1);
+    outline-offset: 2px;
+  }
+  .guide-btn.primary {
+    border-color: var(--vp-c-brand-1);
+    background: var(--vp-c-brand-1);
+    color: #fff;
+  }
+  .guide-btn.ghost {
+    background: transparent;
   }
 
   :deep(.ol-attribution) {
@@ -1007,7 +1334,7 @@
     .playground-shell {
       grid-template-columns: 1fr;
       grid-template-rows: 280px minmax(440px, 1fr);
-      min-height: 720px;
+      height: 720px;
     }
     .tool-panel {
       display: grid;
@@ -1030,6 +1357,14 @@
       gap: 6px;
       overflow-x: auto;
       overflow-y: hidden;
+    }
+    .extra-tools, .extra-tools :deep(.plot-actions) {
+      display: contents;
+    }
+    .extra-tools :deep(button), .extra-tools :deep(output) {
+      flex: 0 0 auto;
+      white-space: nowrap;
+      padding: 0 10px;
     }
     .tool-group {
       display: contents;
@@ -1064,6 +1399,27 @@
     .map-status div {
       min-width: 66px;
       padding: 6px 8px;
+    }
+    .guide-dock {
+      right: 10px;
+      bottom: 24px;
+      left: 10px;
+    }
+    .guide-kbds {
+      display: none;
+    }
+    .guide-strip {
+      padding: 8px 10px;
+    }
+    .guide-hint {
+      display: none;
+    }
+    .guide-tour {
+      max-height: 220px;
+      overflow-y: auto;
+    }
+    .guide-tour-grid {
+      grid-template-columns: 1fr;
     }
   }
 </style>

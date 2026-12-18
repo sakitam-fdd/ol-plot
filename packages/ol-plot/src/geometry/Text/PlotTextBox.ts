@@ -5,8 +5,9 @@ import { DEF_TEXT_STYEL } from '@/constants';
 import { merge, bindAll } from '@/utils/utils';
 import { on, off, hasClass, setStyle, getStyle } from '@/utils/domUtils';
 import PlotEvent from '@/core/PlotEvent';
-import type olPlot from '@/index';
+import type olPlot from '@/base';
 import type { Coordinate } from '@/types';
+import { touchDrag } from '../../core/touch';
 
 interface PlotTextBoxOptions {
   id?: string;
@@ -31,6 +32,67 @@ class PlotTextBox extends Overlay {
   public parent: olPlot;
 
   public freehand: boolean;
+
+  // History follows the replacement overlay when a disposed note is restored.
+  private reference: { current?: PlotTextBox } = { current: this };
+
+  private initialLayout?: PlotTextBoxOptions;
+
+  private layout(): PlotTextBoxOptions {
+    return {
+      ...this.options_,
+      position: this.getPosition()?.slice() as Coordinate,
+      width: this.getWidth(),
+      height: this.getHeight(),
+      value: this.getValue(),
+      style: { ...this.getStyle(), width: `${this.getWidth()}px`, height: `${this.getHeight()}px` },
+    };
+  }
+
+  private startLayout() {
+    if (this.parent?.history?.enabled) this.initialLayout = this.layout();
+  }
+
+  private finishLayout() {
+    const before = this.initialLayout;
+    this.initialLayout = undefined;
+    if (!before || !this.getMap()) return;
+    const after = this.layout();
+    const ref = this.reference;
+    const apply = (state: PlotTextBoxOptions) => {
+      ref.current?.setPosition(state.position);
+      ref.current?.setStyle(state.style);
+    };
+    if (
+      String(before.position) !== String(after.position) ||
+      before.width !== after.width ||
+      before.height !== after.height
+    )
+      this.parent.history.record({ undo: () => apply(before), redo: () => apply(after) });
+  }
+
+  recordPresence(added: boolean) {
+    const map = this.getMap();
+    const parent = this.parent;
+    if (!map || !parent?.history?.enabled) return;
+    const options = this.layout();
+    const ref = this.reference;
+    const restore = () => {
+      const note = new PlotTextBox(options, parent);
+      note.reference = ref;
+      ref.current = note;
+      map.addOverlay(note);
+    };
+    const remove = () => {
+      const note = ref.current;
+      if (!note) return;
+      map.removeOverlay(note);
+      note.dispose();
+      ref.current = undefined;
+    };
+    parent.history.record(added ? { undo: remove, redo: restore } : { undo: restore, redo: remove });
+    if (!added) ref.current = undefined;
+  }
 
   private mapDragPan?: DragPan;
 
@@ -187,11 +249,27 @@ class PlotTextBox extends Overlay {
     if (options.id) content.setAttribute('id', options.id);
     content.setAttribute('autofocus', 'true');
     autosize(content);
+    let previous = '';
+    content.addEventListener('focus', () => {
+      previous = content.value;
+    });
+    content.addEventListener('change', () => {
+      const before = previous;
+      const after = content.value;
+      previous = after;
+      const ref = this.reference;
+      if (before !== after)
+        this.parent?.history?.record({
+          undo: () => ref.current?.setValue(before),
+          redo: () => ref.current?.setValue(after),
+        });
+    });
     on(content, 'focus', this.handleFocus_);
     on(content, 'blur', this.handleBlur_);
     on(content, 'click', this.handleClick_);
     on(content, 'mousedown', this.handleDragStart_);
     on(window, 'mouseup', this.handleDragEnd_);
+    on(window, 'blur', this.handleDragEnd_);
     this.set('isPlotText', true);
     this.setElement(content);
     this.createCloseButton(options);
@@ -252,6 +330,31 @@ class PlotTextBox extends Overlay {
     on(_resizeSpan, 'mousedown', this.handleResizeMouseDown_);
     on(_resizeSpan, 'mousemove', this.handleResizeMouseMove_);
     this.element.appendChild(_resizeSpan);
+    touchDrag(
+      _resizeSpan,
+      (e) => {
+        this.startLayout();
+        this.currentPixel_ = this.getMap()!.getEventPixel(e);
+      },
+      (e) => {
+        if (this.getMap()) this.resizeButtonMoveHandler_({ pixel: this.getMap()!.getEventPixel(e) });
+      },
+      () => this.handleResizeMouseUp_(),
+    );
+    const grip = document.createElement('span');
+    grip.textContent = '✥';
+    grip.title = '移动文本';
+    grip.style.cssText = 'position:absolute;top:0;left:0;background:white;color:#2458ac;padding:4px';
+    if (navigator.maxTouchPoints > 0) this.element.appendChild(grip);
+    touchDrag(
+      grip,
+      () => this.startLayout(),
+      (e) => {
+        const map = this.getMap();
+        if (map) this.setPosition(map.getEventCoordinate(e));
+      },
+      () => this.finishLayout(),
+    );
   }
 
   /**
@@ -290,9 +393,11 @@ class PlotTextBox extends Overlay {
   handleResizeMouseDown_(event) {
     const map = this.getMap();
     if (!map) return;
-    this.currentPixel_ = [event.x, event.y];
+    this.startLayout();
+    this.currentPixel_ = map.getEventPixel(event);
+    on(window, 'blur', this.handleResizeMouseUp_);
     map.on('pointermove', this.resizeButtonMoveHandler_);
-    on(map.getViewport(), 'mouseup', this.handleResizeMouseUp_);
+    on(window, 'mouseup', this.handleResizeMouseUp_);
   }
 
   /**
@@ -302,8 +407,10 @@ class PlotTextBox extends Overlay {
   handleResizeMouseUp_() {
     const map = this.getMap();
     if (!map) return;
+    this.finishLayout();
     map.un('pointermove', this.resizeButtonMoveHandler_);
-    off(map.getViewport(), 'mouseup', this.handleResizeMouseUp_);
+    off(window, 'mouseup', this.handleResizeMouseUp_);
+    off(window, 'blur', this.handleResizeMouseUp_);
     this.currentPixel_ = [];
   }
 
@@ -315,13 +422,9 @@ class PlotTextBox extends Overlay {
     const map = this.getMap();
     if (!map) return;
     if (event && hasClass(event.target, 'ol-plot-text-editor-close')) {
-      const _id = event.target.getAttribute('data-id');
-      if (_id) {
-        const _overlay = map.getOverlayById(_id);
-        if (_overlay) {
-          map.removeOverlay(_overlay);
-        }
-      }
+      this.recordPresence(false);
+      map.removeOverlay(this);
+      this.dispose();
     }
   }
 
@@ -345,6 +448,7 @@ class PlotTextBox extends Overlay {
    * @private
    */
   handleBlur_() {
+    this.handleDragEnd_();
     this.isFocus_ = false;
     if (this.parent) {
       this.parent.dispatchEvent(
@@ -366,11 +470,11 @@ class PlotTextBox extends Overlay {
         if (this.handleTimer_ !== null) window.clearTimeout(this.handleTimer_);
         this.handleTimer_ = null;
         if (!this.isClick_) {
+          this.startLayout();
           this.dragging_ = true;
           this.disableMapDragPan();
           this.preCursor_ = this.element.style.cursor;
-          const map = this.getMap();
-          if (map) on(map.getViewport(), 'mousemove', this.handleDragDrag_);
+          on(window, 'mousemove', this.handleDragDrag_);
           on(this.element, 'mouseup', this.handleDragEnd_);
         }
       }, 300);
@@ -386,7 +490,7 @@ class PlotTextBox extends Overlay {
     const map = this.getMap();
     if (this.dragging_ && map) {
       this.element.style.cursor = 'move';
-      this._position = map.getCoordinateFromPixel([event.clientX, event.clientY]) as Coordinate;
+      this._position = map.getEventCoordinate(event) as Coordinate;
       this.setPosition(this._position);
     }
   }
@@ -399,12 +503,12 @@ class PlotTextBox extends Overlay {
     this.isClick_ = false;
     if (this.handleTimer_ !== null) window.clearTimeout(this.handleTimer_);
     this.handleTimer_ = null;
-    if (this.dragging_ && this.isFocus_) {
+    if (this.dragging_) {
+      this.finishLayout();
       this.dragging_ = false;
       this.enableMapDragPan();
       this.element.style.cursor = this.preCursor_;
-      const map = this.getMap();
-      if (map) off(map.getViewport(), 'mousemove', this.handleDragDrag_);
+      off(window, 'mousemove', this.handleDragDrag_);
       off(this.element, 'mouseup', this.handleDragEnd_);
     }
   }
@@ -529,8 +633,6 @@ class PlotTextBox extends Overlay {
    * 激活地图的拖拽平移
    */
   enableMapDragPan() {
-    const _map = this.getMap();
-    if (!_map) return;
     if (this.mapDragPan) {
       this.mapDragPan.setActive(this.mapDragPanWasActive);
       this.mapDragPan = undefined;
@@ -543,10 +645,10 @@ class PlotTextBox extends Overlay {
    */
   disableMapDragPan() {
     const _map = this.getMap();
-    if (!_map) return;
+    if (!_map || this.mapDragPan) return;
     const interactions = _map.getInteractions().getArray();
     interactions.every((item) => {
-      if (item instanceof DragPan || item.constructor.name.indexOf('DragPan') > -1) {
+      if (item instanceof DragPan) {
         this.mapDragPan = item as DragPan;
         this.mapDragPanWasActive = item.getActive();
         item.setActive(false);
@@ -561,6 +663,11 @@ class PlotTextBox extends Overlay {
    * @param map
    */
   setMap(map: Map | null) {
+    if (this.getMap() && this.getMap() !== map) {
+      this.handleResizeMouseUp_();
+      this.handleDragEnd_();
+      this.enableMapDragPan();
+    }
     super.setMap(map);
     if (map && map instanceof Map) {
       this.setStyle(merge({ ...DEF_TEXT_STYEL }, this.options_.style || {}));
@@ -578,6 +685,7 @@ class PlotTextBox extends Overlay {
       autosize.destroy(element);
     }
     off(window, 'mouseup', this.handleDragEnd_);
+    off(window, 'blur', this.handleDragEnd_);
     this.handleResizeMouseUp_();
     this.handleDragEnd_();
     super.disposeInternal();

@@ -11,7 +11,7 @@ import * as PlotUtils from '../../utils/utils';
 class Circle extends Polygon {
   type: PlotTypes;
 
-  fixPointCount: WithUndef<number>;
+  fixPointCount: number | undefined;
 
   map: any;
 

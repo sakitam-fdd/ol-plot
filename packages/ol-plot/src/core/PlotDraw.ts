@@ -1,33 +1,59 @@
 import { Map, Observable, Feature } from 'ol';
 import Draw, { createBox } from 'ol/interaction/Draw';
 import DoubleClickZoom from 'ol/interaction/DoubleClickZoom';
+import DragPan from 'ol/interaction/DragPan';
 import { Style, Icon, Stroke, Fill } from 'ol/style';
 
-import type VectorLayer from 'ol/layer/Vector';
+import { Vector as VectorSource } from 'ol/source';
+import { Vector as VectorLayer } from 'ol/layer';
+import { MultiPoint } from 'ol/geom';
+import { getUserProjection } from 'ol/proj';
 import { getuuid, bindAll, squaredDistance } from '@/utils/utils';
 import { BASE_LAYERNAME } from '@/constants';
 import { createVectorLayer } from '@/utils/layerUtils';
 import type { PlotTypesSource } from '@/utils/PlotTypes';
 import { PlotTypes } from '@/utils/PlotTypes';
 import type { Point } from '@/utils/utils';
-import type { PlotFeatureParams, PlotOptions } from '@/types';
+import type { PlotFeatureParams, PlotOptions, PlotBehavior } from '@/types';
 import PlotTextBox from '@/geometry/Text/PlotTextBox';
-import type olPlot from '../index';
+import { annotationStyle } from './annotations';
+import type olPlot from '../base';
 import PlotEvent from './PlotEvent';
-import * as Plots from '../geometry';
+import { addHoleToGeometry, appendPartToGeometry, createCompoundFromDraft } from './compound';
+import { dragMode, resolveCoordinate } from './input';
+import { ShapeRegistry, minimumPoints, validGeometry } from './shapes';
+
+type Listener = (
+  event: PlotEvent & { feature: Feature | PlotTextBox | null; plotType: string; originalEvent?: unknown },
+) => void;
 
 class PlotDraw extends Observable {
+  declare on: Observable['on'] &
+    ((
+      type: 'drawStart' | 'drawEnd' | 'drawCancel' | 'drawChange',
+      listener: Listener,
+    ) => import('ol/events').EventsKey);
+
+  declare once: Observable['once'] &
+    ((
+      type: 'drawStart' | 'drawEnd' | 'drawCancel' | 'drawChange',
+      listener: Listener,
+    ) => import('ol/events').EventsKey);
+
+  declare un: Observable['un'] &
+    ((type: 'drawStart' | 'drawEnd' | 'drawCancel' | 'drawChange', listener: Listener) => void);
+
   public map: any;
 
   public ctx: olPlot;
 
   public options: PlotOptions;
 
-  public feature: WithNull<Feature>;
+  public feature: Feature | null;
 
   public points: any[];
 
-  public plotType: WithNull<PlotTypes>;
+  public plotType: PlotTypes | null;
 
   public plotParams: any;
 
@@ -37,15 +63,19 @@ class PlotDraw extends Observable {
 
   public drawLayer: VectorLayer<any>;
 
-  public plot: WithNull<PlotTypesSource>;
+  public plot: PlotTypesSource | null;
 
-  private drawInteraction_: WithNull<Draw>;
+  private drawInteraction_: Draw | null;
 
-  private dblClickZoomInteraction: WithNull<DoubleClickZoom>;
+  private dblClickZoomInteraction: DoubleClickZoom | null;
 
   private dblClickZoomWasActive: boolean;
 
-  private mapToolsRestoreTimer: WithNull<ReturnType<typeof setTimeout>>;
+  private dragPanInteraction: DragPan | null;
+
+  private dragPanWasActive: boolean;
+
+  private mapToolsRestoreTimer: ReturnType<typeof setTimeout> | null;
 
   constructor(map: Map, params: PlotOptions | undefined, ctx: olPlot) {
     super();
@@ -93,6 +123,8 @@ class PlotDraw extends Observable {
      */
     this.dblClickZoomInteraction = null;
     this.dblClickZoomWasActive = false;
+    this.dragPanInteraction = null;
+    this.dragPanWasActive = false;
     this.mapToolsRestoreTimer = null;
 
     /**
@@ -130,79 +162,62 @@ class PlotDraw extends Observable {
     this.drawLayer.setZIndex(this.options.zIndex || 99);
   }
 
-  /**
-   * 创建Plot
-   * @param type
-   * @param points
-   * @param _params
-   * @returns {*}
-   */
-  private createPlot(type: PlotTypes, points: Point[], _params: PlotFeatureParams): WithNull<PlotTypesSource> {
-    const params = _params || {};
-    switch (type) {
-      case PlotTypes.TEXTAREA:
-        return null;
-      case PlotTypes.POINT:
-        return new Plots.Point([], points, params);
-      case PlotTypes.PENNANT:
-        return new Plots.Pennant([], points, params);
-      case PlotTypes.POLYLINE:
-        return new Plots.Polyline([], points, params);
-      case PlotTypes.ARC:
-        return new Plots.Arc([], points, params);
-      case PlotTypes.CIRCLE:
-        return new Plots.Circle([], points, params);
-      case PlotTypes.CURVE:
-        return new Plots.Curve([], points, params);
-      case PlotTypes.FREEHANDLINE:
-        return new Plots.FreeHandLine([], points, params);
-      case PlotTypes.RECTANGLE:
-        return new Plots.RectAngle([], points, params);
-      case PlotTypes.ELLIPSE:
-        return new Plots.Ellipse([], points, params);
-      case PlotTypes.LUNE:
-        return new Plots.Lune([], points, params);
-      case PlotTypes.SECTOR:
-        return new Plots.Sector([], points, params);
-      case PlotTypes.CLOSED_CURVE:
-        return new Plots.ClosedCurve([], points, params);
-      case PlotTypes.POLYGON:
-        return new Plots.Polygon([], points, params);
-      case PlotTypes.ATTACK_ARROW:
-        return new Plots.AttackArrow([], points, params);
-      case PlotTypes.FREE_POLYGON:
-        return new Plots.FreePolygon([], points, params);
-      case PlotTypes.DOUBLE_ARROW:
-        return new Plots.DoubleArrow([], points, params);
-      case PlotTypes.STRAIGHT_ARROW:
-        return new Plots.StraightArrow([], points, params);
-      case PlotTypes.FINE_ARROW:
-        return new Plots.FineArrow([], points, params);
-      case PlotTypes.ASSAULT_DIRECTION:
-        return new Plots.AssaultDirection([], points, params);
-      case PlotTypes.TAILED_ATTACK_ARROW:
-        return new Plots.TailedAttackArrow([], points, params);
-      case PlotTypes.SQUAD_COMBAT:
-        return new Plots.SquadCombat([], points, params);
-      case PlotTypes.TAILED_SQUAD_COMBAT:
-        return new Plots.TailedSquadCombat([], points, params);
-      case PlotTypes.GATHERING_PLACE:
-        return new Plots.GatheringPlace([], points, params);
-      case PlotTypes.RECTFLAG:
-        return new Plots.RectFlag([], points, params);
-      case PlotTypes.TRIANGLEFLAG:
-        return new Plots.TriangleFlag([], points, params);
-      case PlotTypes.CURVEFLAG:
-        return new Plots.CurveFlag([], points, params);
-      case PlotTypes.RECTINCLINED1:
-        return new Plots.RectInclined1([], points, params);
-      case PlotTypes.RECTINCLINED2:
-        return new Plots.RectInclined2([], points, params);
-      default:
-        console.warn('暂不支持此类型', type);
-    }
-    return null;
+  readonly registry = new ShapeRegistry(() =>
+    (getUserProjection() || this.map.getView?.()?.getProjection?.())?.getCode(),
+  );
+
+  private compoundTarget?: { feature: Feature; action: 'hole' | 'part'; continuous?: boolean };
+
+  private behaviors: PlotBehavior[] = [];
+
+  private releaseDrag?: () => void;
+
+  private vertices = new Feature(new MultiPoint([]));
+
+  private sketch = new VectorLayer({ source: new VectorSource({ wrapX: false }) });
+
+  private consumed = new WeakSet<object>();
+
+  private redoPoints: Point[] = [];
+
+  private generation = 0;
+
+  shouldIgnoreMapEvent(event: { originalEvent?: object }) {
+    return this.isDrawing() || (!!event.originalEvent && this.consumed.has(event.originalEvent));
   }
+
+  private keyTarget?: HTMLElement;
+
+  private previousCursor: string | null = null;
+
+  private crosshair?: HTMLElement;
+
+  private prevClickPixel?: Point;
+
+  private lastClickPixel?: Point;
+
+  private hideCrosshair = () => {
+    if (this.crosshair) this.crosshair.hidden = true;
+  };
+
+  private contextMenuHandler = (event: MouseEvent) => {
+    if (!this.isDrawing()) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (this.plot && this.points.length > 0) this.undo();
+    else this.cancel();
+  };
+
+  private keyHandler = (event: KeyboardEvent) => {
+    if (event.defaultPrevented || event.isComposing || event.ctrlKey || event.metaKey || event.altKey) return;
+    const target = event.target as HTMLElement;
+    if (target?.isContentEditable || target?.closest?.('input, textarea, select, button')) return;
+    if (event.key === 'Escape') this.cancel();
+    else if (event.key === 'Enter' && this.plot) this.finish();
+    else if (event.key === 'Backspace' && this.plot) this.undo();
+    else return;
+    event.preventDefault();
+  };
 
   public active(type: PlotTypes, params: PlotFeatureParams = {}) {
     this.activate(type, params);
@@ -214,21 +229,118 @@ class PlotDraw extends Observable {
    * @param type
    * @param params
    */
-  public activate(type: PlotTypes, params: PlotFeatureParams = {}) {
-    const isSupportedType = type === PlotTypes.TEXTAREA || Object.values(PlotTypes).includes(type);
+  public activate(type: PlotTypes | string, params: PlotFeatureParams = {}) {
+    const isSupportedType = this.registry.has(type);
     if (!isSupportedType) {
       console.warn('不存在的标绘类型！');
       return;
     }
+    if (params.annotation) {
+      const line = ['callout', 'dimension'].includes(params.annotation.kind);
+      if (type !== (line ? PlotTypes.POLYLINE : PlotTypes.POINT)) throw new Error('Annotation geometry mismatch');
+    }
+    const { mode, behaviors } = this.registry.resolve(params);
     this.deactivate();
-    this.deactiveMapTools();
-    this.plotType = type;
-    this.plotParams = params;
+    this.behaviors = behaviors;
+    const usePointerDrag = params.drawMethod === 'drag' || params.drawMethod === 'auto';
+    this.deactiveMapTools(usePointerDrag);
+    this.plotType = type as PlotTypes;
+    this.plotParams = { ...params };
+    const target = this.map.getTargetElement?.();
+    if (target?.style) {
+      this.previousCursor = target.style.cursor;
+      target.style.cursor = 'crosshair';
+    }
+    this.keyTarget = target || this.mapViewport;
+    this.keyTarget?.addEventListener?.('keydown', this.keyHandler);
+    this.mapViewport?.addEventListener?.('contextmenu', this.contextMenuHandler);
+    if (params.showAnchor) this.mapViewport?.addEventListener?.('pointerleave', this.hideCrosshair);
     if (type === PlotTypes.TEXTAREA) {
       this.activeInteraction();
+    } else if (mode) {
+      const generation = this.generation;
+      try {
+        const release = mode({
+          map: this.map,
+          add: (coordinate) => {
+            if (generation === this.generation) {
+              if (this.plot) this.mapNextClickHandler({ coordinate });
+              else this.mapFirstClickHandler({ coordinate });
+            }
+          },
+          preview: (coordinate) => {
+            if (generation === this.generation) this.mapMouseMoveHandler({ coordinate });
+          },
+          finish: () => generation === this.generation && this.finish(),
+          cancel: () => {
+            if (generation === this.generation) this.cancel();
+          },
+        });
+        if (generation === this.generation) this.releaseDrag = release;
+        else release();
+      } catch (error) {
+        if (generation === this.generation) this.deactivate();
+        throw error;
+      }
+    } else if (usePointerDrag) {
+      const dragShapes = [
+        PlotTypes.CIRCLE,
+        PlotTypes.ELLIPSE,
+        PlotTypes.RECTANGLE,
+        PlotTypes.FREEHANDLINE,
+        PlotTypes.FREE_POLYGON,
+      ];
+      if (params.drawMethod === 'drag' && !dragShapes.includes(type as PlotTypes)) {
+        this.deactivate();
+        throw new Error('Drag mode requires circle, ellipse, rectangle or freehand');
+      }
+      this.map.on('pointermove', this.mapMouseMoveHandler);
+      this.releaseDrag = dragMode(
+        this.map,
+        this.mapFirstClickHandler,
+        this.mapMouseMoveHandler,
+        (event) => {
+          const generation = this.generation;
+          this.mapNextClickHandler(event);
+          if (generation === this.generation) this.cancel();
+        },
+        () => this.cancel(),
+        params.drawMethod === 'auto',
+      );
     } else {
       this.map.on('click', this.mapFirstClickHandler);
+      this.map.on('pointermove', this.mapMouseMoveHandler);
     }
+  }
+
+  drawHole(feature: Feature, params: PlotFeatureParams = {}) {
+    return this.startCompound(feature, 'hole', params);
+  }
+
+  appendPart(feature: Feature, params: PlotFeatureParams = {}) {
+    return this.startCompound(feature, 'part', params);
+  }
+
+  private startCompound(feature: Feature, action: 'hole' | 'part', params: PlotFeatureParams) {
+    if (
+      !(feature instanceof Feature) ||
+      !feature.get('isPlot') ||
+      feature.get('locked') ||
+      !this.drawLayer.getSource()?.hasFeature(feature)
+    )
+      return false;
+    const geomType = feature.getGeometry()?.getType();
+    const baseType =
+      geomType === 'Polygon' || geomType === 'MultiPolygon'
+        ? PlotTypes.POLYGON
+        : action === 'part' && (geomType === 'LineString' || geomType === 'MultiLineString')
+          ? PlotTypes.POLYLINE
+          : null;
+    if (!baseType) return false;
+    this.ctx?.plotEdit?.deactivate();
+    this.activate(baseType, { ...params, continuous: false });
+    this.compoundTarget = { feature, action, continuous: !!params.continuous };
+    return true;
   }
 
   /**
@@ -253,6 +365,7 @@ class PlotDraw extends Observable {
           src: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAABgklEQVQ4T41T0W3CQAy1lfwRqR0h/CE5UhkBJmiZADpB0wlKJwA2aDegE5QR+Igl/noj9OPuLydXPuXQEYUKS5FyPvvd87ONRDRFxEdr7c4Y8ws3WFmW90VRvIjIF1ZVtQaANxH59N6v8zwvRaQEgCMATDu88I+Ipm1bk2XZHhEfAOAdFW00Gh2YOQafOeidHoaYEdGHc65GDZhMJuXpdDJ99hqkPmZe9e9iTgCoqmrWNM0hDerq/FGftXbcZxFzAgARrZg5vBaNiGpE3OhZRF6Zedu7DzkRYMrMKlQKYBBRQVVgw8zj3n3IGWSg9ESkds6tiqJQbe4AYJ6WGVkPAqh4+romdP9LbXMqZh/gXIKqm+d5EK9vbduOY7d0AAdL6AYLmqbRAQtGRMc4ONF/wSC2RF/PsuwbABapqLEjKqb3fq4sLtoYh6Lbiydr7TbtuwYDgH5qB9XmPEjdKG+Y+Xmo7ms+Lcs5N0uX6ei9X9y4TGtEXIZlukb7PzbdmNcisv8DtQILak2vZsYAAAAASUVORK5CYII=',
         }),
       }),
+      stopClick: true,
       type: 'Circle',
       geometryFunction: createBox(),
     });
@@ -262,13 +375,15 @@ class PlotDraw extends Observable {
   }
 
   textAreaDrawStart(event) {
-    this.dispatchEvent(
-      new PlotEvent('drawStart', {
-        originalEvent: event,
-        feature: null,
-        plotType: PlotTypes.TEXTAREA,
-      }),
-    );
+    const generation = this.generation;
+    try {
+      this.dispatchEvent(
+        new PlotEvent('drawStart', { originalEvent: event, feature: null, plotType: PlotTypes.TEXTAREA }),
+      );
+    } catch (error) {
+      if (generation === this.generation) this.deactivate();
+      throw error;
+    }
   }
 
   /**
@@ -276,6 +391,7 @@ class PlotDraw extends Observable {
    * @param event
    */
   textAreaDrawEnd(event) {
+    const params = this.plotParams;
     let _plotText;
     if (event && event.feature) {
       const extent = event.feature.getGeometry().getExtent();
@@ -299,6 +415,7 @@ class PlotDraw extends Observable {
       );
       if (this.map && this.map instanceof Map && _plotText) {
         this.map.addOverlay(_plotText);
+        _plotText.recordPresence(true);
       } else {
         console.warn('未传入地图对象或者plotText创建失败！');
       }
@@ -306,6 +423,9 @@ class PlotDraw extends Observable {
       console.info('未获取到要素！');
     }
 
+    if (event?.originalEvent) this.watchCompletion();
+    this.deactivate();
+    const generation = this.generation;
     this.dispatchEvent(
       new PlotEvent('drawEnd', {
         originalEvent: event,
@@ -313,8 +433,7 @@ class PlotDraw extends Observable {
         plotType: PlotTypes.TEXTAREA,
       }),
     );
-
-    this.deactivate();
+    if (params?.continuous && this.generation === generation) this.activate(PlotTypes.TEXTAREA, params);
   }
 
   disActive() {
@@ -325,14 +444,75 @@ class PlotDraw extends Observable {
   /**
    * 取消激活状态
    */
+  private snapMarker?: HTMLElement;
+
+  private completionTimer?: ReturnType<typeof setTimeout>;
+
+  // OL resolves a click into either singleclick or dblclick, even if the
+  // second click was far away. Consume only the pair containing our click.
+  private clearCompletion = () => {
+    if (this.completionTimer === undefined) return;
+    clearTimeout(this.completionTimer);
+    this.completionTimer = undefined;
+    this.map.un('singleclick', this.clearCompletion);
+    this.map.un('dblclick', this.guardCompletion);
+  };
+
+  private guardCompletion = (event: Pick<Event, 'preventDefault' | 'stopPropagation'>) => {
+    this.clearCompletion();
+    event.preventDefault();
+    event.stopPropagation();
+    return false;
+  };
+
+  private watchCompletion() {
+    this.clearCompletion();
+    this.map.on('singleclick', this.clearCompletion);
+    this.map.on('dblclick', this.guardCompletion);
+    // A host listener may stop singleclick before our cleanup runs.
+    this.completionTimer = setTimeout(this.clearCompletion, 300);
+  }
+
+  protected disposeInternal() {
+    this.clearCompletion();
+    this.crosshair?.remove();
+    this.crosshair = undefined;
+    super.disposeInternal();
+  }
+
   public deactivate() {
     this.resetDrawingState(false);
   }
 
   /** Reset drawing state and restore host interactions. */
   private resetDrawingState(deferMapToolsRestore: boolean) {
+    this.compoundTarget = undefined;
+    this.snapMarker?.remove();
+    this.snapMarker = undefined;
+    this.crosshair?.remove();
+    this.crosshair = undefined;
+    this.prevClickPixel = undefined;
+    this.lastClickPixel = undefined;
+    const target = this.map.getTargetElement?.();
+    if (target?.style && this.previousCursor !== null) target.style.cursor = this.previousCursor;
+    this.previousCursor = null;
+    this.generation += 1;
+    const release = this.releaseDrag;
+    this.releaseDrag = undefined;
+    this.behaviors = [];
+    this.keyTarget?.removeEventListener?.('keydown', this.keyHandler);
+    this.keyTarget = undefined;
+    this.mapViewport?.removeEventListener?.('contextmenu', this.contextMenuHandler);
+    this.mapViewport?.removeEventListener?.('pointerleave', this.hideCrosshair);
+    this.redoPoints = [];
+    if (this.sketch.getSource()?.getFeatures().length) {
+      this.sketch.getSource()?.clear();
+      this.map.removeLayer(this.sketch);
+    }
     this.removeEventHandlers();
     if (this.drawInteraction_) {
+      this.drawInteraction_.un('drawstart', this.textAreaDrawStart);
+      this.drawInteraction_.un('drawend', this.textAreaDrawEnd);
       this.map.removeInteraction(this.drawInteraction_);
       this.drawInteraction_ = null;
     }
@@ -346,6 +526,7 @@ class PlotDraw extends Observable {
     } else {
       this.activateMapTools();
     }
+    release?.();
   }
 
   /**
@@ -361,89 +542,325 @@ class PlotDraw extends Observable {
    * 激活工具后第一次点击事件
    * @param event
    */
-  private mapFirstClickHandler(event) {
-    this.map.un('click', this.mapFirstClickHandler);
-    this.points.push(event.coordinate);
-    this.plot = this.createPlot(this.plotType as PlotTypes, this.points, this.plotParams);
-
-    if (!this.plot) return;
-
-    this.feature = new Feature(this.plot);
-    this.dispatchEvent(
-      new PlotEvent('drawStart', {
-        originalEvent: event,
-        feature: this.feature,
-        plotType: this.plotType,
-      }),
-    );
-    this.feature.set('isPlot', true);
-    this.drawLayer.getSource()?.addFeature(this.feature);
-    if (this.plotType === PlotTypes.POINT || this.plotType === PlotTypes.PENNANT) {
-      this.plot.finishDrawing();
-      this.drawEnd(event);
-    } else {
-      this.map.on('click', this.mapNextClickHandler);
-      if (!this.plot.freehand) {
-        this.map.on('dblclick', this.mapDoubleClickHandler);
+  private resolvePoint(event): Point {
+    const { snap, angleStep } = this.plotParams;
+    const options = snap && { sources: [this.drawLayer.getSource()], ...snap };
+    let kind = '';
+    const resolved = resolveCoordinate(this.map, event.coordinate, this.points, options, angleStep, (label) => {
+      kind = label;
+    });
+    if (kind) {
+      const viewport = this.map.getViewport?.();
+      if (!viewport) return this.behaviors.reduce((p, behavior) => behavior(p, this.points), resolved);
+      if (!this.snapMarker) {
+        this.snapMarker = document.createElement('div');
+        this.snapMarker.className = 'ol-plot-snap';
+        this.snapMarker.style.cssText =
+          'position:absolute;pointer-events:none;border:3px solid #f97316;border-radius:50%;width:14px;height:14px;transform:translate(-50%,-50%);z-index:10';
+        const label = document.createElement('span');
+        label.style.cssText =
+          'position:absolute;left:18px;top:8px;background:#713408;color:white;font:12px/20px sans-serif;white-space:nowrap;padding:0 5px;border-radius:4px';
+        const guide = document.createElement('i');
+        guide.style.cssText = 'position:absolute;left:50%;top:50%;transform-origin:left;border-top:1px dashed #f97316';
+        this.snapMarker.append(label, guide);
+        viewport.appendChild(this.snapMarker);
       }
+      const [x, y] = this.map.getPixelFromCoordinate(resolved);
+      Object.assign(this.snapMarker.style, { left: `${x}px`, top: `${y}px` });
+      this.snapMarker.firstElementChild!.textContent = kind;
+      const guide = this.snapMarker.lastElementChild as HTMLElement;
+      guide.hidden = !['水平', '垂直', '延长线'].includes(kind);
+      if (!guide.hidden) {
+        const [a, b] = this.map.getPixelFromCoordinate(this.points[this.points.length - 1]);
+        guide.style.width = `${Math.hypot(a - x, b - y)}px`;
+        guide.style.transform = `rotate(${Math.atan2(b - y, a - x)}rad)`;
+      }
+      this.snapMarker.hidden = false;
+    } else if (this.snapMarker) this.snapMarker.hidden = true;
+    return this.behaviors.reduce((p, behavior) => behavior(p, this.points), resolved);
+  }
+
+  private recordClickPixel(event: any, resolved: Point) {
+    const px = event?.pixel ?? this.map.getPixelFromCoordinate?.(resolved);
+    if (Array.isArray(px) && px.length >= 2) {
+      this.prevClickPixel = this.lastClickPixel;
+      this.lastClickPixel = [px[0], px[1]];
+    }
+  }
+
+  private mapFirstClickHandler(event) {
+    if (event.originalEvent) this.consumed.add(event.originalEvent);
+    if (!event.coordinate.every(Number.isFinite)) return;
+    this.map.un('click', this.mapFirstClickHandler);
+    const generation = this.generation;
+    try {
+      this.redoPoints = [];
+      const first = this.resolvePoint(event);
+      this.recordClickPixel(event, first);
+      this.points = [first];
+      const createType =
+        (this.plotType as string) === 'MultiPolygon'
+          ? PlotTypes.POLYGON
+          : (this.plotType as string) === 'MultiLineString'
+            ? PlotTypes.POLYLINE
+            : (this.plotType as PlotTypes);
+      this.plot = this.registry.create(createType, this.points, this.plotParams);
+      if (!this.plot) return;
+      const feature = new Feature(this.plot);
+      this.feature = feature;
+      const properties = { ...this.plotParams, plotType: this.plotType, isPlot: true };
+      [
+        'geometry',
+        'style',
+        'continuous',
+        'validate',
+        'snap',
+        'angleStep',
+        'drawMethod',
+        'showVertices',
+        'showAnchor',
+        'mode',
+        'behaviors',
+      ].forEach((key) => {
+        delete properties[key];
+      });
+      feature.setProperties(properties);
+      if (this.plotParams.annotation) feature.setStyle(annotationStyle(this.plotParams.annotation));
+      else if (this.plotParams.style) feature.setStyle(this.plotParams.style);
+      else {
+        const resolvedStyle = this.registry.resolveStyle(this.plotType as string, this.plotParams);
+        if (resolvedStyle) {
+          feature.set('markerManagedStyle', true);
+          feature.setStyle(resolvedStyle);
+        }
+      }
+      this.dispatchEvent(new PlotEvent('drawStart', { originalEvent: event, feature, plotType: this.plotType }));
+      if (generation !== this.generation) return;
+      if (event.exact) return;
+      if (this.plot.fixPointCount === 1) {
+        if (!this.finish(event) && generation === this.generation) this.undo();
+        return;
+      }
+      this.sketch.setStyle(this.drawLayer.getStyleFunction());
+      this.sketch.setZIndex(this.drawLayer.getZIndex() ?? 99);
+      this.sketch.getSource()?.addFeature(feature);
+      if (this.plotParams.showVertices) {
+        this.vertices.getGeometry()?.setCoordinates(this.points);
+        this.sketch.getSource()?.addFeature(this.vertices);
+      }
+      this.map.addLayer(this.sketch);
+      if (this.releaseDrag || this.plotParams.mode) return;
+      this.map.on('click', this.mapNextClickHandler);
+      if (!this.plot.freehand) this.map.on('dblclick', this.mapDoubleClickHandler);
       this.map.un('pointermove', this.mapMouseMoveHandler);
       this.map.on('pointermove', this.mapMouseMoveHandler);
-    }
-    if (this.plotType && this.feature) {
-      this.plotParams.plotType = this.plotType;
-      this.feature.setProperties(this.plotParams);
+    } catch (error) {
+      if (generation === this.generation) this.deactivate();
+      throw error;
     }
   }
 
-  /**
-   * 地图点击事件处理
-   * @param event
-   * @returns {boolean}
-   */
+  /** Feed exact map coordinates, bypassing pixel tolerance and snapping. */
+  drawCoordinates(type: string, points: Point[], params: PlotFeatureParams = {}) {
+    if (this.isDrawing() || !points.length || !points.every((p) => p.length === 2 && p.every(Number.isFinite)))
+      return false;
+    const shape = this.registry.create(type, points, params);
+    const def = this.registry.get(type);
+    if (
+      !shape ||
+      points.length < minimumPoints(shape) ||
+      (shape.fixPointCount && points.length > shape.fixPointCount) ||
+      !validGeometry(shape) ||
+      def?.validate?.(points, params) === false
+    )
+      return false;
+    this.activate(type, {
+      ...params,
+      drawMethod: 'click',
+      mode: undefined,
+      snap: undefined,
+      behaviors: undefined,
+      angleStep: undefined,
+      continuous: false,
+    });
+    const generation = this.generation;
+    this.mapFirstClickHandler({ coordinate: points[0], exact: true });
+    if (this.generation !== generation) return false;
+    this.points = points.map((p) => p.slice());
+    const committed = this.finish();
+    if (!committed && this.generation === generation) this.cancel();
+    return committed;
+  }
+
+  cancel() {
+    const { plotType, feature } = this;
+    this.deactivate();
+    if (plotType) this.dispatchEvent(new PlotEvent('drawCancel', { plotType, feature }));
+  }
+
+  undo() {
+    if (!this.plot || !this.points.length) return false;
+    const removed = this.points.pop();
+    if (!this.points.length) {
+      const redo = this.redoPoints;
+      const compound = this.compoundTarget;
+      this.activate(this.plotType as PlotTypes, this.plotParams);
+      this.compoundTarget = compound;
+      this.redoPoints = redo;
+    } else {
+      this.plot.setCoordinates([]);
+      if (this.plotParams.showVertices) this.vertices.getGeometry()?.setCoordinates(this.points);
+      this.plot.setPoints(this.points.slice());
+    }
+    this.redoPoints.push(removed);
+    this.dispatchEvent(new PlotEvent('drawChange', { feature: this.feature, plotType: this.plotType || '' }));
+    return true;
+  }
+
+  redo() {
+    if (!this.redoPoints.length) return false;
+    const coordinate = this.redoPoints.pop();
+    const remaining = this.redoPoints.slice();
+    const generation = this.generation;
+    if (this.plot) this.mapNextClickHandler({ coordinate });
+    else this.mapFirstClickHandler({ coordinate });
+    if (generation === this.generation) {
+      this.redoPoints = remaining;
+      this.dispatchEvent(new PlotEvent('drawChange', { feature: this.feature, plotType: this.plotType || '' }));
+    }
+    return true;
+  }
+
   private mapNextClickHandler(event) {
-    if (!this.plot) return;
-
-    if (!this.plot.freehand) {
-      if (this.isWithinPointTolerance(event.coordinate, this.points[this.points.length - 1])) {
-        return false;
-      }
+    if (event.originalEvent) this.consumed.add(event.originalEvent);
+    if (!this.plot || !event.coordinate.every(Number.isFinite)) return;
+    const coordinate = this.resolvePoint(event);
+    if (!coordinate.every(Number.isFinite)) return;
+    this.recordClickPixel(event, coordinate);
+    if (
+      this.plotParams.snap?.closure &&
+      (this.plotType === PlotTypes.POLYGON || (this.plotType as string) === 'MultiPolygon') &&
+      this.points.length >= 3 &&
+      squaredDistance(coordinate, this.points[0]) === 0
+    ) {
+      this.finish(event);
+      return;
     }
-    this.points.push(event.coordinate);
-    this.plot.setPoints(this.points);
-    if (this.plot.fixPointCount === this.plot.getPointCount()) {
-      this.mapDoubleClickHandler(event);
+    const close = this.isWithinPointTolerance(coordinate, this.points[this.points.length - 1]);
+    if (close && !this.plot.freehand) return;
+    if (!close) {
+      this.redoPoints = [];
+      this.points.push(coordinate);
+      if (this.plotParams.showVertices) this.vertices.getGeometry()?.setCoordinates(this.points);
     }
-    if (this.plot && this.plot.freehand) {
-      this.mapDoubleClickHandler(event);
+    this.plot.setPoints(this.points.slice());
+    this.dispatchEvent(new PlotEvent('drawChange', { feature: this.feature, plotType: this.plotType || '' }));
+    if (this.plot.fixPointCount === this.points.length || this.plot.freehand) {
+      const fixed = this.plot.fixPointCount;
+      const generation = this.generation;
+      if (!this.finish(event) && fixed && generation === this.generation) this.undo();
     }
   }
 
-  /**
-   * 地图双击事件处理
-   * @param event
-   */
   private mapDoubleClickHandler(event) {
     const isDoubleClick = event?.type === 'dblclick';
     if (isDoubleClick) {
       event.preventDefault?.();
       event.stopPropagation?.();
+      if (event.coordinate?.every?.(Number.isFinite) && this.prevClickPixel && this.lastClickPixel) {
+        const threshold = Math.max(12, (this.options.pointTolerance ?? 4) * 3);
+        if (squaredDistance(this.prevClickPixel, this.lastClickPixel) > threshold * threshold) {
+          return;
+        }
+      }
     }
 
-    if (!this.plot) return;
-
-    this.plot.finishDrawing();
-    this.drawEnd(event, isDoubleClick);
+    this.finish(event);
   }
 
-  /**
-   * 地图事件处理
-   * 鼠标移动事件
-   * @param event
-   * @returns {boolean}
-   */
+  /** Commit confirmed points only. Rejected drafts stay editable. */
+  finish(event?: any): boolean {
+    if (!this.plot || !this.feature || !this.plotType) return false;
+    const { plot, feature, plotType, plotParams, generation, compoundTarget } = this;
+    if (this.points.length < minimumPoints(plot)) return false;
+    try {
+      plot.setPoints(this.points.slice());
+      const def = this.registry.get(plotType);
+      if (
+        !validGeometry(plot) ||
+        def?.validate?.(plot.getPoints(), plotParams) === false ||
+        plotParams.validate?.(plot.getPoints(), plotType) === false
+      )
+        return false;
+      if (this.generation !== generation) return false;
+      if (compoundTarget) {
+        if (!this.drawLayer.getSource()?.hasFeature(compoundTarget.feature) || compoundTarget.feature.get('locked'))
+          return false;
+        const updated =
+          compoundTarget.action === 'hole'
+            ? addHoleToGeometry(compoundTarget.feature.getGeometry() as any, this.points)
+            : appendPartToGeometry(compoundTarget.feature.getGeometry() as any, this.points);
+        if (!updated) return false;
+        plot.finishDrawing();
+        if ((event?.type === 'click' || event?.type === 'pointerup') && event.originalEvent) this.watchCompletion();
+        this.resetDrawingState(event?.type === 'dblclick');
+        const completed = this.generation;
+        this.ctx?.store?.begin(compoundTarget.feature);
+        compoundTarget.feature.setGeometry(updated.geometry);
+        compoundTarget.feature.set('plotType', updated.plotType);
+        this.ctx?.store?.commit(compoundTarget.feature);
+        this.dispatchEvent(
+          new PlotEvent('drawEnd', {
+            originalEvent: event,
+            feature: compoundTarget.feature,
+            plotType: updated.plotType,
+          }),
+        );
+        if (compoundTarget.continuous && this.generation === completed)
+          this.startCompound(compoundTarget.feature, compoundTarget.action, { ...plotParams, continuous: true });
+        return true;
+      }
+      if ((plotType as string) === 'MultiPolygon' || (plotType as string) === 'MultiLineString') {
+        const wrapped = createCompoundFromDraft(plotType as unknown as 'MultiPolygon' | 'MultiLineString', this.points);
+        if (!wrapped) return false;
+        feature.setGeometry(wrapped);
+      }
+      plot.finishDrawing();
+      if ((event?.type === 'click' || event?.type === 'pointerup') && event.originalEvent) this.watchCompletion();
+      this.resetDrawingState(event?.type === 'dblclick');
+      const completed = this.generation;
+      if (!this.options.isClear) this.drawLayer.getSource()?.addFeature(feature);
+      this.dispatchEvent(new PlotEvent('drawEnd', { originalEvent: event, feature, plotType }));
+      if (plotParams.continuous && this.generation === completed) this.activate(plotType, plotParams);
+      return true;
+    } catch (error) {
+      if (this.generation === generation) this.deactivate();
+      throw error;
+    }
+  }
+
+  private updateCrosshair(event: any) {
+    if (!this.plotParams?.showAnchor || !this.mapViewport?.appendChild) return;
+    const px =
+      event.pixel ??
+      (event.coordinate?.every?.(Number.isFinite) ? this.map.getPixelFromCoordinate?.(event.coordinate) : undefined);
+    if (!Array.isArray(px) || px.length < 2) return;
+    if (!this.crosshair) {
+      this.crosshair = document.createElement('div');
+      this.crosshair.className = 'ol-plot-crosshair';
+      this.mapViewport.appendChild(this.crosshair);
+    }
+    this.crosshair.hidden = false;
+    this.crosshair.style.setProperty('--x', `${px[0]}px`);
+    this.crosshair.style.setProperty('--y', `${px[1]}px`);
+  }
+
   private mapMouseMoveHandler(event) {
-    const coordinate = event.coordinate;
-    if (!this.plot) return;
+    this.updateCrosshair(event);
+    if (!event.coordinate?.every(Number.isFinite)) return;
+    const coordinate = this.resolvePoint(event);
+    if (!this.plot || !coordinate.every(Number.isFinite)) return;
+    if (this.plotParams.showVertices) this.vertices.getGeometry()?.setCoordinates([...this.points, coordinate]);
     if (this.isWithinPointTolerance(coordinate, this.points[this.points.length - 1])) {
       return false;
     }
@@ -451,8 +868,9 @@ class PlotDraw extends Observable {
       const pnts = this.points.concat([coordinate]);
       this.plot.setPoints(pnts);
     } else {
+      this.redoPoints = [];
       this.points.push(coordinate);
-      this.plot.setPoints(this.points);
+      this.plot.setPoints(this.points.slice());
     }
   }
 
@@ -471,6 +889,9 @@ class PlotDraw extends Observable {
    * behaviour consistent across projections and zoom levels.
    */
   private isWithinPointTolerance(a: Point, b: Point): boolean {
+    const first = this.map.getPixelFromCoordinate?.(a);
+    const second = this.map.getPixelFromCoordinate?.(b);
+    if (first && second) return squaredDistance(first, second) <= Math.max(0, this.options.pointTolerance ?? 4) ** 2;
     const resolution = this.map.getView().getResolution() || 1;
     const pixelTolerance = Math.max(0, this.options.pointTolerance ?? 4);
     const coordinateTolerance = pixelTolerance * resolution;
@@ -478,46 +899,28 @@ class PlotDraw extends Observable {
   }
 
   /**
-   * 绘制结束
-   */
-  private drawEnd(event, deferMapToolsRestore = false) {
-    this.dispatchEvent(
-      new PlotEvent('drawEnd', {
-        originalEvent: event,
-        feature: this.feature,
-        plotType: this.plotType,
-      }),
-    );
-    if (this.feature && this.options.isClear) {
-      this.drawLayer.getSource()?.removeFeature(this.feature);
-    }
-    this.resetDrawingState(deferMapToolsRestore);
-  }
-
-  /**
    * 添加要素
    */
   public addFeature() {
-    this.feature = new Feature(this.plot as any);
-    if (this.feature && this.drawLayer) {
-      this.drawLayer.getSource()?.addFeature(this.feature);
-    }
+    this.finish();
   }
 
   /**
    * 取消激活地图交互工具
    */
-  private deactiveMapTools() {
+  private deactiveMapTools(disableDragPan = false) {
     this.cancelMapToolsRestore();
     const interactions = this.map.getInteractions().getArray();
-    interactions.every((item) => {
-      if (item instanceof DoubleClickZoom) {
+    interactions.forEach((item) => {
+      if (!this.dblClickZoomInteraction && item instanceof DoubleClickZoom) {
         this.dblClickZoomInteraction = item;
         this.dblClickZoomWasActive = item.getActive();
         item.setActive(false);
-        return false;
+      } else if (disableDragPan && !this.dragPanInteraction && item instanceof DragPan) {
+        this.dragPanInteraction = item;
+        this.dragPanWasActive = item.getActive();
+        item.setActive(false);
       }
-      return true;
     });
   }
 
@@ -531,6 +934,11 @@ class PlotDraw extends Observable {
       this.dblClickZoomInteraction.setActive(this.dblClickZoomWasActive);
       this.dblClickZoomInteraction = null;
       this.dblClickZoomWasActive = false;
+    }
+    if (this.dragPanInteraction) {
+      this.dragPanInteraction.setActive(this.dragPanWasActive);
+      this.dragPanInteraction = null;
+      this.dragPanWasActive = false;
     }
   }
 

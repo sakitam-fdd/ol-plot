@@ -13,6 +13,8 @@
     "docs": "pnpm --dir docs dev",
     "docs:build": "pnpm --dir docs build",
     "docs:serve": "pnpm --dir docs preview",
+    "studio": "pnpm --dir playground/studio dev",
+    "studio:build": "pnpm --dir playground/studio build",
     "compat": "pnpm --filter ol-plot test:compat",
     "version": "changeset version",
     "changeset": "changeset",

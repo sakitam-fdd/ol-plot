@@ -80,7 +80,11 @@ class StyleFactory {
     options = options || {};
     if (options.type === 'icon') {
       image = this._getIcon(options.image);
-    } else if (options.type === 'circle') {
+    } else if (
+      options.type === 'circle' ||
+      (options.type === '' && options.image?.points === null && typeof options.image.radius === 'number')
+    ) {
+      // #30: legacy circles serialized Infinity as null and had no shape tag.
       image = this._getCircleShape(options.image);
     } else {
       image = this._getRegularShape(options.image);

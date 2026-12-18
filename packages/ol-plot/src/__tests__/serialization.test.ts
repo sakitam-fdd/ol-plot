@@ -2,7 +2,7 @@ import { describe, expect, test, vi } from 'vitest';
 import Feature from 'ol/Feature';
 import Map from 'ol/Map';
 import LineString from 'ol/geom/LineString';
-import { Stroke, Style } from 'ol/style';
+import { Circle, Stroke, Style } from 'ol/style';
 import PlotUtils from '../core/PlotUtils';
 import StyleFactory from '../utils/factory';
 
@@ -28,4 +28,18 @@ describe('style serialization', () => {
     expect(restored.getStroke()?.getWidth()).toBe(3);
     expect(warn).not.toHaveBeenCalled();
   });
+});
+
+test('round-trips the legacy #30 circle through JSON without changing explicit regular shapes', () => {
+  const legacy = { image: { type: '', image: { points: null, radius: 7, angle: 0 } } };
+  const style = new StyleFactory(legacy).style;
+  expect(style.getImage()).toBeInstanceOf(Circle);
+  const utils = new PlotUtils(Object.create(Map.prototype), {}, {} as any);
+  const image = JSON.parse(JSON.stringify(utils.getImage_(style)));
+  expect(image.type).toBe('circle');
+  const restored = new StyleFactory({ image }).style.getImage() as Circle;
+  expect(restored.getRadius()).toBe(7);
+  expect(
+    new StyleFactory({ image: { type: 'regularShape', image: { points: 5, radius: 7 } } }).style.getImage(),
+  ).not.toBeInstanceOf(Circle);
 });

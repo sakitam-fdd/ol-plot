@@ -50,4 +50,4 @@ const draw = (type: PlotTypes) => plot.plotDraw.activate(type)
 </template>
 ```
 
-完整符号表见 [交互式 Playground](./playground.md)。若需要开箱即用的工具面板，可使用仓库中的 `ol-plot-vue`；对设计系统要求较高的项目，推荐直接组合核心 SDK。
+完整符号表见 [交互式 Playground](./playground.md)。若需要开箱即用的工具面板，可使用仓库中的 `ol-plot-vue`；若需参考结合现代 UI 栈（Rsbuild 2、Headless UI、Tailwind CSS 4 / shadcn-vue 设计约定、Lucide 与 `vue-chartjs`）的完整态势标绘工作台，请运行 `pnpm studio` 查看 `playground/studio`。对设计系统要求较高的项目，推荐直接组合核心 SDK。

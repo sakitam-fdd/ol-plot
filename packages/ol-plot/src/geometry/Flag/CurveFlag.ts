@@ -11,7 +11,7 @@ import { getBezierPoints } from '@/utils/utils';
 class CurveFlag extends Polygon {
   type: PlotTypes;
 
-  fixPointCount: WithUndef<number>;
+  fixPointCount: number | undefined;
 
   map: any;
 
