@@ -1,5 +1,6 @@
 import { editingTools } from './editing-tools';
 import { benchmark } from './render-benchmark';
+import { createShapeIconElement } from './shape-icons';
 import { exportMap } from 'ol-plot/export-map';
 import { installExample } from '../grid-plugin/src/index';
 import { selfIntersections, type Coordinate } from 'ol-plot';
@@ -25,10 +26,20 @@ export function workbench(
   const output = document.createElement('output');
   output.setAttribute('aria-live', 'polite');
   panel.append(output);
-  function action(label: string, run: () => void) {
+  function action(label: string, run: () => void, iconType?: string) {
     const button = document.createElement('button');
     button.type = 'button';
-    button.textContent = label;
+    if (iconType) {
+      const iconWrap = document.createElement('span');
+      iconWrap.className = 'plot-action-icon';
+      iconWrap.setAttribute('aria-hidden', 'true');
+      iconWrap.appendChild(createShapeIconElement(iconType, 15));
+      const text = document.createElement('span');
+      text.textContent = label;
+      button.append(iconWrap, text);
+    } else {
+      button.textContent = label;
+    }
     button.onclick = run;
     panel.insertBefore(button, output);
     return button;
@@ -173,21 +184,29 @@ export function workbench(
     });
   }
   const uninstallExample = installExample(plot, 100000);
-  action('插件菱形', () => {
-    clear();
-    plot.plotEdit.deactivate();
-    reset();
-    plot.plotDraw.activate('GridDiamond', { showVertices: true });
-    gridStarted(true);
-    output.value = '依次选择中心、一个顶点';
-  });
-  action('网格折线', () => {
-    clear();
-    plot.plotEdit.deactivate();
-    reset();
-    plot.plotDraw.activate(PlotTypes.POLYLINE, { behaviors: ['grid'], showVertices: true });
-    gridStarted();
-  });
+  action(
+    '插件菱形',
+    () => {
+      clear();
+      plot.plotEdit.deactivate();
+      reset();
+      plot.plotDraw.activate('GridDiamond', { showVertices: true });
+      gridStarted(true);
+      output.value = '依次选择中心、一个顶点';
+    },
+    'GridDiamond',
+  );
+  action(
+    '网格折线',
+    () => {
+      clear();
+      plot.plotEdit.deactivate();
+      reset();
+      plot.plotDraw.activate(PlotTypes.POLYLINE, { behaviors: ['grid'], showVertices: true });
+      gridStarted();
+    },
+    'GridPolyline',
+  );
   action('多边形挖孔', () => {
     const f = getFeature();
     if (!f || !plot.plotDraw.drawHole(f, { showVertices: true })) {

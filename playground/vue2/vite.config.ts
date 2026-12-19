@@ -12,6 +12,9 @@ export default defineConfig(({ mode }) => ({
       NODE_ENV: mode,
     },
   },
+  resolve: {
+    dedupe: ['ol'],
+  },
   build: {
     rollupOptions: {
       output: {

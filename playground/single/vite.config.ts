@@ -8,6 +8,9 @@ export default defineConfig(({ mode }) => ({
       NODE_ENV: mode,
     },
   },
+  resolve: {
+    dedupe: ['ol'],
+  },
   optimizeDeps: {
     include: [],
     exclude: ['ol-plot'],

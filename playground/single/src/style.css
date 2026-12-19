@@ -87,6 +87,7 @@ input:focus-visible {
 .tools button {
   display: flex;
   align-items: center;
+  gap: 8px;
   width: 100%;
   min-height: 38px;
   margin: 2px 0;
@@ -99,24 +100,35 @@ input:focus-visible {
   text-align: left;
   transition: 0.18s ease;
 }
-.tools button span {
-  width: 32px;
-  color: #696e86;
-  font-family: ui-monospace, monospace;
-  font-size: 10px;
+.tools button .tool-icon {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  color: currentColor;
+  opacity: 0.85;
+}
+.tools button .tool-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .tools button:hover {
   color: #fff;
   background: #202335;
   transform: translateX(2px);
 }
+.tools button:hover .tool-icon,
+.tools button.active .tool-icon {
+  opacity: 1;
+}
 .tools button.active {
   color: #fff;
   background: #635bff;
   box-shadow: 0 8px 24px rgba(99, 91, 255, 0.24);
-}
-.tools button.active span {
-  color: rgba(255, 255, 255, 0.6);
 }
 .sidebar-actions {
   position: absolute;
@@ -129,13 +141,27 @@ input:focus-visible {
   padding-top: 20px;
   background: linear-gradient(transparent, #151725 28%);
 }
+.draw-controls {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
 .sidebar-actions button {
-  padding: 10px 8px;
+  min-height: 34px;
+  padding: 8px 6px;
   border: 1px solid #2d3043;
   border-radius: 10px;
   background: #1d2030;
   color: #c9ccda;
+  font-size: 12px;
+  font-weight: 600;
   cursor: pointer;
+}
+.sidebar-actions button.primary:not(:disabled) {
+  border-color: #635bff;
+  background: #635bff;
+  color: #fff;
 }
 .sidebar-actions button:disabled,
 .edit-actions button:disabled {
@@ -266,7 +292,10 @@ input:focus-visible {
   color: #fff;
 }
 .style-panel fieldset {
-  margin: 0 0 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin: 0 0 12px;
   padding: 12px;
   border: 1px solid #303347;
   border-radius: 13px;
@@ -277,52 +306,77 @@ input:focus-visible {
 }
 .style-panel legend {
   padding: 0 5px;
-  color: #777c95;
-  font-size: 9px;
+  color: #8f95b0;
+  font-size: 10px;
   font-weight: 700;
   letter-spacing: 0.1em;
   text-transform: uppercase;
 }
 .style-panel label {
-  display: grid;
-  color: #c9ccda;
-  font-size: 11px;
-  font-weight: 650;
-}
-.style-panel label + label {
-  margin-top: 13px;
-}
-.style-panel label > span {
   display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  color: #c9ccda;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.25;
+}
+.style-panel .field-label {
+  color: #c9ccda;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.25;
+}
+.style-panel .range-head {
+  display: flex;
+  align-items: center;
   justify-content: space-between;
-  margin-bottom: 7px;
+  gap: 8px;
 }
 .style-panel output {
   color: #a8a3ff;
-  font-family: ui-monospace, monospace;
-  font-size: 10px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+  font-weight: 650;
 }
 .style-panel input[type='range'] {
   width: 100%;
+  height: 20px;
+  margin: 0;
   accent-color: #817aff;
   cursor: pointer;
 }
-.style-panel .color-control {
-  grid-template-columns: 1fr 34px;
+.style-panel .color-row {
+  display: flex;
   align-items: center;
   gap: 8px;
-}
-.style-panel .color-control span {
-  margin: 0;
+  min-width: 0;
 }
 .style-panel input[type='color'] {
-  width: 34px;
-  height: 28px;
+  flex: none;
+  width: 36px;
+  height: 32px;
   padding: 2px;
   border: 1px solid #3a3d52;
   border-radius: 8px;
   background: #202335;
   cursor: pointer;
+}
+.style-panel .color-hex {
+  flex: 1;
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+  height: 32px;
+  padding: 0 10px;
+  border: 1px solid #3a3d52;
+  border-radius: 8px;
+  background: #1a1d2d;
+  color: #eceef8;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+  line-height: 1;
 }
 .preset-row {
   display: flex;
@@ -338,21 +392,82 @@ input:focus-visible {
   background: var(--swatch);
   cursor: pointer;
 }
-.notice {
+.guide-banner {
   position: absolute;
-  right: 20px;
-  bottom: 20px;
-  left: 20px;
+  z-index: 2;
+  right: 18px;
+  bottom: 18px;
+  left: 18px;
   width: fit-content;
-  max-width: calc(100% - 40px);
-  margin: 0;
+  max-width: min(680px, calc(100% - 36px));
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
   padding: 10px 14px;
-  border-radius: 11px;
-  background: rgba(255, 255, 255, 0.92);
-  color: #292c3a;
-  box-shadow: 0 10px 32px rgba(15, 19, 28, 0.14);
-  font-size: 12px;
+  border: 1px solid rgba(15, 23, 42, 0.12);
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.94);
+  color: #1f2433;
+  box-shadow: 0 10px 32px rgba(15, 19, 28, 0.16);
   backdrop-filter: blur(10px);
+}
+.guide-banner-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.guide-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: #eef2ff;
+  color: #3730a3;
+  font-size: 11px;
+  font-weight: 700;
+}
+.guide-badge[data-tone='info'] {
+  background: #e0e7ff;
+  color: #3730a3;
+}
+.guide-badge[data-tone='success'] {
+  background: #d1fae5;
+  color: #065f46;
+}
+.guide-badge[data-tone='neutral'] {
+  background: #f1f5f9;
+  color: #334155;
+}
+.guide-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border: 1px solid #cbd5e1;
+  border-radius: 999px;
+  background: #f8fafc;
+  color: #475569;
+  font-size: 10px;
+  font-weight: 600;
+}
+.guide-chip.counter {
+  border-color: #c7d2fe;
+  background: #eef2ff;
+  color: #4338ca;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+.notice-text {
+  margin: 0;
+  color: #111827;
+  font-size: 12px;
+  font-weight: 650;
+  line-height: 1.4;
+}
+.notice-hint {
+  margin: 0;
+  color: #475569;
+  font-size: 11px;
+  line-height: 1.4;
 }
 .ol-zoom {
   top: 18px;
@@ -419,13 +534,23 @@ input:focus-visible {
     padding: 6px 12px;
     background: #151725;
   }
+  .draw-controls {
+    display: contents;
+  }
   .sidebar-actions button {
     flex: 0 0 auto;
-    min-width: 82px;
-    padding: 8px 10px;
+    min-width: 78px;
+    padding: 7px 10px;
   }
   .sidebar-actions .full {
     grid-column: auto;
+  }
+  .guide-banner {
+    right: 10px;
+    bottom: 10px;
+    left: 10px;
+    max-width: calc(100% - 20px);
+    padding: 8px 10px;
   }
   .topbar div:first-child {
     display: none;

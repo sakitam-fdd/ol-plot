@@ -79,10 +79,13 @@ export function editingTools(
   document.body.append(dialog);
   const field = (name: string, value: string, kind = 'text') => {
     const label = document.createElement('label');
+    const title = document.createElement('span');
+    title.className = 'plot-editor-label';
+    title.textContent = name;
     const input = kind === 'textarea' ? document.createElement('textarea') : document.createElement('input');
     if (input instanceof HTMLInputElement) input.type = kind;
     input.value = value;
-    label.append(name, input);
+    label.append(title, input);
     dialog.append(label);
     return input;
   };

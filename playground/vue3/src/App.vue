@@ -27,9 +27,7 @@
       layers: [
         new Tile({
           visible: true,
-          source: new OSM({
-            url: 'https://map.geoq.cn/ArcGIS/rest/services/ChinaOnlineCommunity/MapServer/tile/{z}/{y}/{x}',
-          }),
+          source: new OSM(),
         }),
       ],
       view: view.value,
