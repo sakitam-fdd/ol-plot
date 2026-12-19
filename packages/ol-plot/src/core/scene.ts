@@ -26,7 +26,7 @@ export function exportScene(plot: Plot, propertyKeys: string[]): PlotScene {
     if (!f) return;
     item.properties.attributes = Object.fromEntries(
       propertyKeys
-        .filter((key) => !['geometry', '__proto__', 'isPlot', 'plotType'].includes(key))
+        .filter((key) => !['geometry', '__proto__', 'isPlot', 'plotType', 'params'].includes(key))
         .map((key) => [key, f.get(key)]),
     );
   });

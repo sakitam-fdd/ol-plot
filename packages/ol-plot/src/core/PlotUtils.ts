@@ -11,8 +11,13 @@ import { BASE_LAYERNAME } from '@/constants';
 import type olPlot from '@/base';
 import PlotTextBox from '@/geometry/Text/PlotTextBox';
 import { annotationStyle } from './annotations';
+import { cloneParamsRecord, isManagedStyle } from './managedParams';
 import StyleFactory from '../utils/factory';
 import { createShape } from './shapes';
+
+function hasCustomRenderer(style: unknown): boolean {
+  return style instanceof Style && typeof style.getRenderer === 'function' && Boolean(style.getRenderer());
+}
 
 class PlotUtils {
   public map: any;
@@ -54,6 +59,13 @@ class PlotUtils {
     return style;
   }
 
+  private getEditableStyle(feature: unknown): Style | null {
+    if (!(feature instanceof Feature) || isManagedStyle(feature)) return null;
+    const style = this.getBaseStyle(feature);
+    if (!(style instanceof Style) || hasCustomRenderer(style)) return null;
+    return style;
+  }
+
   /**
    * 设置点类型的图标样式
    * @param feature
@@ -61,14 +73,13 @@ class PlotUtils {
    */
   setIcon(feature, image) {
     try {
-      if (feature && feature instanceof Feature) {
-        const style = this.getBaseStyle(feature);
-        const tempStyle = style.clone();
-        const _image = this.getImage_(image);
-        if (_image) {
-          tempStyle.setImage(_image);
-          feature.setStyle(tempStyle);
-        }
+      const style = this.getEditableStyle(feature);
+      if (!style) return;
+      const tempStyle = style.clone();
+      const _image = this.getImage_(image);
+      if (_image) {
+        tempStyle.setImage(_image);
+        feature.setStyle(tempStyle);
       }
     } catch (e) {
       console.warn(e);
@@ -83,15 +94,17 @@ class PlotUtils {
    */
   setBackgroundColor(feature, backgroundColor) {
     try {
-      if (feature && feature instanceof Feature) {
-        const style = this.getBaseStyle(feature);
-        const tempStyle = style.clone();
-        const fill = tempStyle.getFill();
-        const color = fill.getColor();
-        if (color) {
-          const tempColor = asArray(color);
-          const _color = asArray(backgroundColor);
-          const currentColor = this.handleBackgroundColor(_color, tempColor[3]);
+      const style = this.getEditableStyle(feature);
+      if (!style) return;
+      const tempStyle = style.clone();
+      const fill = tempStyle.getFill();
+      if (!fill) return;
+      const color = fill.getColor();
+      if (typeof color === 'string' || Array.isArray(color)) {
+        const tempColor = asArray(color);
+        const _color = asArray(backgroundColor);
+        const currentColor = this.handleBackgroundColor(_color, tempColor[3]);
+        if (currentColor) {
           fill.setColor(currentColor);
           feature.setStyle(tempStyle);
         }
@@ -108,20 +121,18 @@ class PlotUtils {
    */
   setOpacity(feature, opacity) {
     try {
-      if (feature && feature instanceof Feature) {
-        const style = this.getBaseStyle(feature);
-        if (style) {
-          const tempStyle = style.clone();
-          const fill = tempStyle.getFill();
-          const color = fill.getColor();
-          if (color) {
-            const tempColor = asArray(color);
-            tempColor[3] = opacity;
-            const currentColor = `rgba(${tempColor.join(',')})`;
-            fill.setColor(currentColor);
-            feature.setStyle(tempStyle);
-          }
-        }
+      const style = this.getEditableStyle(feature);
+      if (!style) return;
+      const tempStyle = style.clone();
+      const fill = tempStyle.getFill();
+      if (!fill) return;
+      const color = fill.getColor();
+      if (typeof color === 'string' || Array.isArray(color)) {
+        const tempColor = asArray(color);
+        tempColor[3] = opacity;
+        const currentColor = `rgba(${tempColor.join(',')})`;
+        fill.setColor(currentColor);
+        feature.setStyle(tempStyle);
       }
     } catch (e) {
       console.warn(e);
@@ -135,13 +146,13 @@ class PlotUtils {
    */
   setBorderColor(feature, borderColor) {
     try {
-      if (feature && feature instanceof Feature) {
-        const style = this.getBaseStyle(feature);
-        const tempStyle = style.clone();
-        const stroke = tempStyle.getStroke();
-        stroke.setColor(borderColor);
-        feature.setStyle(tempStyle);
-      }
+      const style = this.getEditableStyle(feature);
+      if (!style) return;
+      const tempStyle = style.clone();
+      const stroke = tempStyle.getStroke();
+      if (!stroke) return;
+      stroke.setColor(borderColor);
+      feature.setStyle(tempStyle);
     } catch (e) {
       console.warn(e);
     }
@@ -154,13 +165,13 @@ class PlotUtils {
    */
   setBorderWidth(feature, borderWidth) {
     try {
-      if (feature && feature instanceof Feature) {
-        const style = this.getBaseStyle(feature);
-        const tempStyle = style.clone();
-        const stroke = tempStyle.getStroke();
-        stroke.setWidth(borderWidth);
-        feature.setStyle(tempStyle);
-      }
+      const style = this.getEditableStyle(feature);
+      if (!style) return;
+      const tempStyle = style.clone();
+      const stroke = tempStyle.getStroke();
+      if (!stroke) return;
+      stroke.setWidth(borderWidth);
+      feature.setStyle(tempStyle);
     } catch (e) {
       console.warn(e);
     }
@@ -357,7 +368,11 @@ class PlotUtils {
     try {
       if (feature && feature instanceof Feature) {
         const style = override ?? this.getBaseStyle(feature);
-        if (Array.isArray(style)) return style.map((item) => this.getStyleCode(feature, item));
+        if (typeof style === 'function' || hasCustomRenderer(style)) return undefined;
+        if (Array.isArray(style)) {
+          if (style.some((item) => !(item instanceof Style) || hasCustomRenderer(item))) return undefined;
+          return style.map((item) => this.getStyleCode(feature, item));
+        }
         if (style && style instanceof Style) {
           // 填充颜色
           const fill = this.getFill_(style);
@@ -461,6 +476,8 @@ class PlotUtils {
               if (geom && geom.getCoordinates) {
                 const type = geom.getType();
                 const coordinates = geom.getCoordinates();
+                const managed = isManagedStyle(feature);
+                const rawParams = feature.get('params') ?? geom.get('params')?.params;
                 rFeatures.push({
                   type: 'Feature',
                   id: feature.getId(),
@@ -469,14 +486,11 @@ class PlotUtils {
                     coordinates,
                   },
                   properties: {
-                    type: feature.getGeometry().getPlotType(),
+                    type: geom.getPlotType(),
                     annotation: feature.get('annotation'),
-                    style:
-                      feature.get('annotation') || feature.get('markerManagedStyle')
-                        ? undefined
-                        : this.getStyleCode(feature),
-                    points: feature.getGeometry().getPoints(),
-                    params: feature.getGeometry().get('params')?.params,
+                    style: feature.get('annotation') || managed ? undefined : this.getStyleCode(feature),
+                    points: geom.getPoints(),
+                    params: cloneParamsRecord(rawParams),
                   },
                 });
               }
@@ -538,12 +552,25 @@ class PlotUtils {
                 if (feature.id !== undefined) feat.setId(feature.id);
                 if (props.attributes && typeof props.attributes === 'object') {
                   Object.keys(props.attributes).forEach((key) => {
-                    if (!['geometry', 'isPlot', 'plotType', '__proto__', 'constructor', 'prototype'].includes(key))
+                    if (
+                      !['geometry', 'isPlot', 'plotType', 'params', '__proto__', 'constructor', 'prototype'].includes(
+                        key,
+                      )
+                    )
                       feat.set(key, props.attributes[key]);
                   });
                 }
                 feat.set('plotType', props.type);
                 feat.set('isPlot', true);
+                const shapeEnvelope = shape.get('params');
+                const mergedParams = cloneParamsRecord(shapeEnvelope?.params ?? props?.params);
+                if (mergedParams !== undefined) {
+                  feat.set('params', mergedParams);
+                  shape.set('params', {
+                    ...(shapeEnvelope && typeof shapeEnvelope === 'object' ? shapeEnvelope : {}),
+                    params: cloneParamsRecord(mergedParams),
+                  });
+                }
                 const geometry = feat.getGeometry();
                 if (geometry) _extents.push(geometry.getExtent());
                 if (props.annotation) {
@@ -558,9 +585,11 @@ class PlotUtils {
                     feat.setStyle(style_);
                   }
                 } else {
-                  const resolvedStyle = this.ctx.plotDraw?.registry?.resolveStyle(props.type, props);
+                  const styleInput =
+                    mergedParams !== undefined ? { ...props, params: cloneParamsRecord(mergedParams) } : props;
+                  const resolvedStyle = this.ctx.plotDraw?.registry?.resolveStyle(props.type, styleInput);
                   if (resolvedStyle) {
-                    feat.set('markerManagedStyle', true);
+                    feat.set('managedStyle', true);
                     feat.setStyle(resolvedStyle);
                   }
                 }
