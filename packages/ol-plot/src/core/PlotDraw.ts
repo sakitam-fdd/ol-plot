@@ -30,36 +30,57 @@ type Listener = (
 const DEFAULT_FREEHAND_SIMPLIFY_TOLERANCE_PX = 2.5;
 const DEFAULT_CLICK_TOLERANCE_PX = 6;
 
-const TEXTAREA_SKETCH_STYLE = new Style({
-  fill: new Fill({
-    color: 'rgba(255, 255, 255, 0.7)',
-  }),
-  stroke: new Stroke({
-    color: 'rgba(0, 0, 0, 0.15)',
-    width: 2,
-  }),
-  image: new Icon({
-    anchor: [1, 1],
-    anchorXUnits: 'fraction',
-    anchorYUnits: 'fraction',
-    opacity: 0.75,
-    // eslint-disable-next-line max-len
-    src: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAABgklEQVQ4T41T0W3CQAy1lfwRqR0h/CE5UhkBJmiZADpB0wlKJwA2aDegE5QR+Igl/noj9OPuLydXPuXQEYUKS5FyPvvd87ONRDRFxEdr7c4Y8ws3WFmW90VRvIjIF1ZVtQaANxH59N6v8zwvRaQEgCMATDu88I+Ipm1bk2XZHhEfAOAdFW00Gh2YOQafOeidHoaYEdGHc65GDZhMJuXpdDJ99hqkPmZe9e9iTgCoqmrWNM0hDerq/FGftXbcZxFzAgARrZg5vBaNiGpE3OhZRF6Zedu7DzkRYMrMKlQKYBBRQVVgw8zj3n3IGWSg9ESkds6tiqJQbe4AYJ6WGVkPAqh4+romdP9LbXMqZh/gXIKqm+d5EK9vbduOY7d0AAdL6AYLmqbRAQtGRMc4ONF/wSC2RF/PsuwbABapqLEjKqb3fq4sLtoYh6Lbiydr7TbtuwYDgH5qB9XmPEjdKG+Y+Xmo7ms+Lcs5N0uX6ei9X9y4TGtEXIZlukb7PzbdmNcisv8DtQILak2vZsYAAAAASUVORK5CYII=',
-  }),
-});
+let textareaSketchStyle: Style | null = null;
+let textareaSketchStyleHasIcon = false;
 
-const VERTEX_CURSOR_STYLE = new Style({
-  image: new CircleStyle({
-    radius: 5,
-    fill: new Fill({
-      color: 'rgba(59, 130, 246, 0.78)',
-    }),
-    stroke: new Stroke({
-      color: '#ffffff',
-      width: 1.5,
-    }),
-  }),
-});
+function getTextAreaSketchStyle(): Style {
+  const canUseIcon = typeof Image !== 'undefined';
+  if (!textareaSketchStyle || (canUseIcon && !textareaSketchStyleHasIcon)) {
+    textareaSketchStyleHasIcon = canUseIcon;
+    textareaSketchStyle = new Style({
+      fill: new Fill({
+        color: 'rgba(255, 255, 255, 0.7)',
+      }),
+      stroke: new Stroke({
+        color: 'rgba(0, 0, 0, 0.15)',
+        width: 2,
+      }),
+      ...(canUseIcon
+        ? {
+            image: new Icon({
+              anchor: [1, 1],
+              anchorXUnits: 'fraction',
+              anchorYUnits: 'fraction',
+              opacity: 0.75,
+              // eslint-disable-next-line max-len
+              src: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAABgklEQVQ4T41T0W3CQAy1lfwRqR0h/CE5UhkBJmiZADpB0wlKJwA2aDegE5QR+Igl/noj9OPuLydXPuXQEYUKS5FyPvvd87ONRDRFxEdr7c4Y8ws3WFmW90VRvIjIF1ZVtQaANxH59N6v8zwvRaQEgCMATDu88I+Ipm1bk2XZHhEfAOAdFW00Gh2YOQafOeidHoaYEdGHc65GDZhMJuXpdDJ99hqkPmZe9e9iTgCoqmrWNM0hDerq/FGftXbcZxFzAgARrZg5vBaNiGpE3OhZRF6Zedu7DzkRYMrMKlQKYBBRQVVgw8zj3n3IGWSg9ESkds6tiqJQbe4AYJ6WGVkPAqh4+romdP9LbXMqZh/gXIKqm+d5EK9vbduOY7d0AAdL6AYLmqbRAQtGRMc4ONF/wSC2RF/PsuwbABapqLEjKqb3fq4sLtoYh6Lbiydr7TbtuwYDgH5qB9XmPEjdKG+Y+Xmo7ms+Lcs5N0uX6ei9X9y4TGtEXIZlukb7PzbdmNcisv8DtQILak2vZsYAAAAASUVORK5CYII=',
+            }),
+          }
+        : {}),
+    });
+  }
+  return textareaSketchStyle;
+}
+
+let vertexCursorStyle: Style | null = null;
+
+function getVertexCursorStyle(): Style {
+  if (!vertexCursorStyle) {
+    vertexCursorStyle = new Style({
+      image: new CircleStyle({
+        radius: 5,
+        fill: new Fill({
+          color: 'rgba(59, 130, 246, 0.78)',
+        }),
+        stroke: new Stroke({
+          color: '#ffffff',
+          width: 1.5,
+        }),
+      }),
+    });
+  }
+  return vertexCursorStyle;
+}
 
 function sqSegDist(p: Point, a: Point, b: Point): number {
   let x = a[0];
@@ -229,7 +250,7 @@ class PlotDraw extends Observable {
       wrapX: Boolean(this.options.wrapX),
     }) as VectorLayer<any>;
     this.drawLayer.setZIndex(this.options.zIndex || 99);
-    this.vertices.setStyle(VERTEX_CURSOR_STYLE);
+    this.vertices.setStyle(getVertexCursorStyle());
     this.sketch = new VectorLayer({
       className: 'ol-layer ol-plot-sketch',
       updateWhileInteracting: true,
@@ -520,7 +541,7 @@ class PlotDraw extends Observable {
     const coordinate = this.resolvePoint(event);
     if (!coordinate.every(Number.isFinite)) return;
     if (this.isMousePointer(event)) {
-      this.mountSketchLayer(TEXTAREA_SKETCH_STYLE);
+      this.mountSketchLayer(getTextAreaSketchStyle());
       this.textCursor.getGeometry()?.setCoordinates(coordinate);
       const source = this.sketch.getSource();
       if (source && !source.hasFeature(this.textCursor)) {
@@ -533,7 +554,7 @@ class PlotDraw extends Observable {
       this.lastTextPreviewCoord = [coordinate[0], coordinate[1]];
       const geom = this.feature.getGeometry() as RectAngle | undefined;
       geom?.setPoints([this.points[0], coordinate]);
-      this.mountSketchLayer(TEXTAREA_SKETCH_STYLE);
+      this.mountSketchLayer(getTextAreaSketchStyle());
       const source = this.sketch.getSource();
       if (source && !source.hasFeature(this.feature)) {
         source.addFeature(this.feature);
@@ -557,7 +578,7 @@ class PlotDraw extends Observable {
     const previewGeom = new RectAngle([], [first, first], { isFill: true });
     const previewFeature = new Feature(previewGeom);
     this.feature = previewFeature;
-    this.mountSketchLayer(TEXTAREA_SKETCH_STYLE);
+    this.mountSketchLayer(getTextAreaSketchStyle());
     const source = this.sketch.getSource();
     if (source && !source.hasFeature(previewFeature)) {
       source.addFeature(previewFeature);
