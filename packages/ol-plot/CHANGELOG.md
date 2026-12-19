@@ -1,5 +1,13 @@
 # ol-plot
 
+## 4.3.0
+
+### Minor Changes
+
+- [`9547e93a54f63d487947cd7481d74645db5a895d`](https://github.com/sakitam-fdd/ol-plot/commit/9547e93a54f63d487947cd7481d74645db5a895d) Thanks [@sakitam-fdd](https://github.com/sakitam-fdd)! - 新增可选框选编辑控件、吸附与行为注册、场景交换和事务历史，完善文本生命周期与 Vue 地图切换清理。保留现有 API 和 OpenLayers 6.15 至 10 的兼容范围。
+
+  修复快速结束绘制时触发地图双击缩放的问题。新增可选编辑工作流、顶点工具和编辑吸附，支持跨实例复制、精确修改控制点和显式编辑事务。
+
 ## 4.2.0
 
 ### Minor Changes
