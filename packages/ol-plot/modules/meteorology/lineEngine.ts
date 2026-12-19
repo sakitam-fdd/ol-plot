@@ -3,6 +3,7 @@ import type { RenderFunction } from 'ol/style/Style.js';
 import type { Coordinate } from '../../src/types';
 import { resolveLineDash } from './theme';
 import type { MeteorologicalParams, MeteorologicalSymbolSide, MeteorologicalSymbolTheme } from './types';
+import { positiveOr } from './utils';
 
 export type LineSymbolType =
   | 'ColdFront'
@@ -201,12 +202,16 @@ function computeSymbolCenters(
   symbolWidthPx: number,
   spacingPx: number,
 ): number[] {
+  const effectiveSpacing = Math.max(spacingPx, symbolWidthPx * MIN_SPACING_WIDTH_FACTOR);
+  if (totalLengthPx < Math.max(2 * endMarginPx + symbolWidthPx, effectiveSpacing) - MIN_SEG_EPSILON) {
+    return [];
+  }
+
   const minCenter = endMarginPx + symbolWidthPx / 2;
   const maxCenter = totalLengthPx - endMarginPx - symbolWidthPx / 2;
   if (maxCenter < minCenter - MIN_SEG_EPSILON) return [];
 
   const usableSpan = Math.max(0, maxCenter - minCenter);
-  const effectiveSpacing = Math.max(spacingPx, symbolWidthPx * MIN_SPACING_WIDTH_FACTOR);
   const count = Math.floor(usableSpan / effectiveSpacing) + 1;
   if (count <= 1) {
     return [(minCenter + maxCenter) / 2];
@@ -425,11 +430,6 @@ function drawInlineFlowArrow(
   ctx.fill();
 }
 
-function positiveOr(value: unknown, fallback: number): number {
-  const num = Number(value);
-  return Number.isFinite(num) && num > 0 ? num : fallback;
-}
-
 export function createLineSymbolRenderer(
   type: LineSymbolType,
   params: MeteorologicalParams,
@@ -451,7 +451,8 @@ export function createLineSymbolRenderer(
   const doubleDashOffsetCss = positiveOr(theme.doubleDashOffsetPx, 2.5);
   const doubleDashPatternCss =
     Array.isArray(theme.lineDash) && theme.lineDash.length > 0 ? theme.lineDash.slice() : [12, 8];
-  const baseDashCss = params.linePattern ? resolveLineDash(params.linePattern) : undefined;
+  const fallbackDash = type === 'ShearLine' ? undefined : theme.lineDash;
+  const baseDashCss = resolveLineDash(params.linePattern, fallbackDash);
 
   return (pixelCoordinates, state) => {
     const ctx = state.context;
@@ -500,7 +501,7 @@ export function createLineSymbolRenderer(
             const coldSide: MeteorologicalSymbolSide = warmSide === 'left' ? 'right' : 'left';
             if (centers.length === 0) {
               const fallbackColor = phase === 0 ? primaryColor : secondaryColor;
-              strokePolyline(ctx, pts, fallbackColor, lineWidthPx, 'butt', 'round');
+              strokePolyline(ctx, pts, fallbackColor, lineWidthPx, 'butt', 'round', dashPx);
               break;
             }
             for (let i = 0; i < centers.length; i += 1) {
@@ -508,7 +509,7 @@ export function createLineSymbolRenderer(
               const segStart = i === 0 ? 0 : (centers[i - 1] + centers[i]) / 2;
               const segEnd = i === centers.length - 1 ? totalLength : (centers[i] + centers[i + 1]) / 2;
               const segPts = slicePolyline(pts, cumDist, segStart, segEnd);
-              strokePolyline(ctx, segPts, isWarm ? primaryColor : secondaryColor, lineWidthPx, 'butt', 'round');
+              strokePolyline(ctx, segPts, isWarm ? primaryColor : secondaryColor, lineWidthPx, 'butt', 'round', dashPx);
             }
             for (let i = 0; i < centers.length; i += 1) {
               const isWarm = (i + phase) % 2 === 0;

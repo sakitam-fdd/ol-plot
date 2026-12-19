@@ -10,6 +10,7 @@ import {
   flipMeteorologicalSide,
   hasMeteorologicalSelfIntersection,
   importMeteorologicalGeoJSON,
+  isMeteorologicalGeoJSON,
   isMeteorologicalType,
   registerMeteorologicalShapes,
   reverseMeteorologicalDirection,
@@ -44,7 +45,9 @@ export async function check(map: Map) {
     typeAliases: { 低压脊: 'TroughAxis' },
   };
   const meteoFc = exportMeteorologicalGeoJSON(plot, geoOptions);
-  const imported = importMeteorologicalGeoJSON(plot, meteoFc, geoOptions);
+  const imported = isMeteorologicalGeoJSON(meteoFc, { typeAliases: geoOptions.typeAliases })
+    ? importMeteorologicalGeoJSON(plot, meteoFc, geoOptions)
+    : [];
   if (imported[0]) hasMeteorologicalSelfIntersection(imported[0]);
   releaseMeteo();
   const { attachEditControl } = await import('ol-plot/editor');

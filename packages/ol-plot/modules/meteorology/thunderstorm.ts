@@ -3,6 +3,7 @@ import type { State as RenderState } from 'ol/render.js';
 import type { RenderFunction } from 'ol/style/Style.js';
 import type { Coordinate } from '../../src/types';
 import type { MeteorologicalParams, MeteorologicalSymbolTheme } from './types';
+import { positiveOr } from './utils';
 
 export const THUNDERSTORM_HIDE_AREA_CSS_PX2 = 1800;
 export const THUNDERSTORM_LARGE_AREA_CSS_PX2 = 14400;
@@ -53,11 +54,6 @@ const TALL_RATIO_CANDIDATES: ReadonlyArray<readonly [number, number]> = [
 
 const MIN_AREA_EPSILON = 1e-3;
 const POINT_EPSILON = 1e-6;
-
-function positiveOr(value: unknown, fallback: number): number {
-  const num = Number(value);
-  return Number.isFinite(num) && num > 0 ? num : fallback;
-}
 
 function sanitizeRing(raw: unknown): Coordinate[] {
   if (!Array.isArray(raw)) return [];
@@ -289,14 +285,14 @@ function drawLightningBolt(
   ctx.fill();
 }
 
-const noopHitDetectionRenderer: RenderFunction = () => undefined;
+const noopRenderer: RenderFunction = () => undefined;
 
 export function createThunderstormDecorationRenderer(
   params: MeteorologicalParams,
   theme: MeteorologicalSymbolTheme,
 ): RenderFunction {
   if (params.showDecorations === false) {
-    return noopHitDetectionRenderer;
+    return noopRenderer;
   }
 
   const boltColor =
@@ -336,6 +332,6 @@ export function createThunderstormDecorationRenderers(
 ): ThunderstormRenderers {
   return {
     renderer: createThunderstormDecorationRenderer(params, theme),
-    hitDetectionRenderer: noopHitDetectionRenderer,
+    hitDetectionRenderer: noopRenderer,
   };
 }

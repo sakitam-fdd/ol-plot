@@ -27,15 +27,14 @@ import Plot, {
   type PlotEditControl,
   type PlotScene,
 } from 'ol-plot';
-import { SPECIAL_MARKER_TYPES, createMarkerStyle, registerMarkerShapes } from 'ol-plot/markers';
+import { SPECIAL_MARKER_TYPES, registerMarkerShapes } from 'ol-plot/markers';
 import {
   DEFAULT_METEOROLOGICAL_THEME,
-  METEOROLOGICAL_DIRECTIONAL_TYPES,
-  METEOROLOGICAL_FRONT_TYPES,
   exportMeteorologicalGeoJSON,
   flipMeteorologicalSide,
   hasMeteorologicalSelfIntersection,
   importMeteorologicalGeoJSON,
+  isMeteorologicalGeoJSON,
   isMeteorologicalType,
   registerMeteorologicalShapes,
   reverseMeteorologicalDirection,
@@ -72,6 +71,7 @@ import {
 import { exportMap } from 'ol-plot/export-map';
 import {
   ANNOTATION_CATALOG,
+  METEOROLOGICAL_UI_CAPABILITIES,
   PLOT_TOOL_CATALOG,
   SCENARIO_PRESETS,
   type AnnotationKind,
@@ -135,46 +135,12 @@ for (const item of PLOT_TOOL_CATALOG) {
   }
 }
 
-const FRONT_TYPE_SET = new Set<string>(METEOROLOGICAL_FRONT_TYPES);
-const DIRECTIONAL_TYPE_SET = new Set<string>(METEOROLOGICAL_DIRECTIONAL_TYPES);
-const METEO_SNAKE_TYPES = new Set<string>([
-  'cold_front',
-  'warm_front',
-  'stationary_front',
-  'occluded_front',
-  'ridge_axis',
-  'trough_axis',
-  'shear_line',
-  'convergence_line',
-  'squall_line',
-  'jet_axis',
-  'streamline',
-  'thunderstorm_area',
-]);
-
 function readFeatureShapeParams(feature: Feature): Record<string, unknown> {
   const fromFeature = feature.get('params');
   if (fromFeature && typeof fromFeature === 'object' && !Array.isArray(fromFeature)) {
     return fromFeature as Record<string, unknown>;
   }
-  const geom = feature.getGeometry() as unknown as { get?: (k: string) => any } | undefined;
-  const fromGeom = geom?.get?.('params')?.params;
-  if (fromGeom && typeof fromGeom === 'object' && !Array.isArray(fromGeom)) {
-    return fromGeom as Record<string, unknown>;
-  }
   return {};
-}
-
-function isMeteorologicalFeatureCollection(data: { features: unknown[] }): boolean {
-  return (
-    data.features.length > 0 &&
-    data.features.every((item) => {
-      if (!item || typeof item !== 'object') return false;
-      const props = (item as { properties?: Record<string, unknown> }).properties;
-      const rawType = typeof props?.type === 'string' ? props.type.trim() : '';
-      return isMeteorologicalType(rawType) || METEO_SNAKE_TYPES.has(rawType.toLowerCase());
-    })
-  );
 }
 
 function toHexColor(value: unknown, fallback: string): string {
@@ -392,23 +358,29 @@ export function usePlotStudio(mapTarget: Ref<HTMLElement | null>) {
     return featuresList.value.find((f) => f.id === selectedIds.value[0]) ?? null;
   });
 
+  const meteorologicalCount = computed(
+    () => featuresList.value.filter((item) => item.isMeteorological).length,
+  );
+
+  function isSinglePartFeature(feature: Feature): boolean {
+    const plot = plotRef.value;
+    const plotType = String(feature.get('plotType') || '');
+    return plot?.plotDraw.registry.get(plotType)?.capabilities?.compound === false || isMeteorologicalType(plotType);
+  }
+
   const canModifyPolygonSelected = computed(() => {
     const target = selectedFeatures.value[0];
     if (!target || selectedFeatures.value.length !== 1 || target.get('locked')) return false;
-    const geom = target.getGeometry();
-    const plotType = String(target.get('plotType') || '');
-    if (geom?.get('capabilities')?.compound === false || isMeteorologicalType(plotType)) return false;
-    const geomType = geom?.getType();
+    if (isSinglePartFeature(target)) return false;
+    const geomType = target.getGeometry()?.getType();
     return geomType === 'Polygon' || geomType === 'MultiPolygon';
   });
 
   const canAppendPartSelected = computed(() => {
     const target = selectedFeatures.value[0];
     if (!target || selectedFeatures.value.length !== 1 || target.get('locked')) return false;
-    const geom = target.getGeometry();
-    const plotType = String(target.get('plotType') || '');
-    if (geom?.get('capabilities')?.compound === false || isMeteorologicalType(plotType)) return false;
-    const geomType = geom?.getType();
+    if (isSinglePartFeature(target)) return false;
+    const geomType = target.getGeometry()?.getType();
     return (
       geomType === 'Polygon' ||
       geomType === 'MultiPolygon' ||
@@ -575,7 +547,7 @@ export function usePlotStudio(mapTarget: Ref<HTMLElement | null>) {
     };
   });
 
-  function syncHistoryAndSelection() {
+  function syncHistoryAndSelection(forceDraft = true) {
     const plot = plotRef.value;
     if (!plot) return;
     canUndo.value = plot.history.canUndo();
@@ -593,8 +565,14 @@ export function usePlotStudio(mapTarget: Ref<HTMLElement | null>) {
     if (activeEditFeature && activeEditFeature.getId() !== undefined && idSet.size === 0) {
       idSet.add(String(activeEditFeature.getId()));
     }
-    selectedIds.value = Array.from(idSet);
-    syncInspectorDraft();
+    const nextIds = Array.from(idSet);
+    const selectionChanged =
+      nextIds.length !== selectedIds.value.length ||
+      nextIds.some((id, idx) => id !== selectedIds.value[idx]);
+    selectedIds.value = nextIds;
+    if (forceDraft || selectionChanged) {
+      syncInspectorDraft();
+    }
   }
 
   function syncFeatures() {
@@ -615,8 +593,9 @@ export function usePlotStudio(mapTarget: Ref<HTMLElement | null>) {
         plotType === PlotTypes.PENNANT;
       const isMeteorological = isMeteorologicalType(plotType);
       const meteoType: MeteorologicalType | null = isMeteorological ? plotType : null;
-      const isFront = isMeteorological && FRONT_TYPE_SET.has(plotType);
-      const isDirectional = isMeteorological && DIRECTIONAL_TYPE_SET.has(plotType);
+      const meteoCaps = meteoType ? METEOROLOGICAL_UI_CAPABILITIES[meteoType] : null;
+      const isFront = Boolean(meteoCaps?.isFront);
+      const isDirectional = Boolean(meteoCaps?.isDirectional);
 
       let areaKm2 = 0;
       let lengthKm = 0;
@@ -1364,14 +1343,10 @@ export function usePlotStudio(mapTarget: Ref<HTMLElement | null>) {
     const plot = plotRef.value;
     const f = selectedFeatures.value[0];
     if (!plot || !f || f.get('locked')) return;
-    const geom = f.getGeometry() as unknown as {
-      getPlotType?: () => string;
-      get?: (k: string) => any;
-      set?: (k: string, v: unknown) => void;
-    };
-    const plotType = String(geom?.getPlotType?.() || f.get('plotType') || 'Marker');
-    const prevRaw = geom?.get?.('params');
-    const prevParams = { ...(prevRaw?.params || {}) };
+    const id = f.getId();
+    if (id === undefined) return;
+    const plotType = String(f.get('plotType') || 'Marker');
+    const prevParams = readFeatureShapeParams(f);
     const nextParams: Record<string, unknown> = {
       ...prevParams,
       color: inspectorDraft.markerColor,
@@ -1379,20 +1354,9 @@ export function usePlotStudio(mapTarget: Ref<HTMLElement | null>) {
       scale: Math.max(0.5, Math.min(2.5, Number(inspectorDraft.markerScale) || 1)),
       ...(plotType === 'Favorite' ? { variant: inspectorDraft.markerVariant } : {}),
     };
-    const prevStyle = f.getStyle();
-    const nextStyle = createMarkerStyle(plotType, nextParams);
-    const apply = (params: Record<string, unknown>, style: ReturnType<Feature['getStyle']>) => {
-      geom?.set?.('params', { ...(prevRaw || {}), params });
-      f.set('markerManagedStyle', true);
-      f.setStyle(style);
-      syncFeatures();
-    };
-    plot.history.record({
-      undo: () => apply(prevParams, prevStyle),
-      redo: () => apply(nextParams, nextStyle),
-    });
-    apply(nextParams, nextStyle);
-    liveMessage.value = '已更新特殊标记外观与标注文本。';
+    const ok = plot.store.update(id, { params: nextParams });
+    syncFeatures();
+    liveMessage.value = ok ? '已更新特殊标记外观与标注文本。' : '特殊标记外观未能更新（要素可能已锁定）。';
   }
 
   function applyInspectorMeteorology() {
@@ -1404,36 +1368,33 @@ export function usePlotStudio(mapTarget: Ref<HTMLElement | null>) {
     if (id === undefined || !isMeteorologicalType(plotType)) return;
 
     const theme = DEFAULT_METEOROLOGICAL_THEME[plotType];
+    const caps = METEOROLOGICAL_UI_CAPABILITIES[plotType];
     const patch: Partial<MeteorologicalParams> = {};
 
-    const isFront = FRONT_TYPE_SET.has(plotType);
-    const isDirectional = DIRECTIONAL_TYPE_SET.has(plotType);
-    const hasPhase = plotType === 'StationaryFront' || plotType === 'OccludedFront';
-    const hasSpacing =
-      isFront || isDirectional || plotType === 'ShearLine' || plotType === 'ConvergenceLine';
-    const hasLinePattern =
-      plotType === 'RidgeAxis' ||
-      plotType === 'TroughAxis' ||
-      plotType === 'ShearLine' ||
-      plotType === 'SquallLine';
+    const spacingActive =
+      caps.hasSpacing &&
+      !(plotType === 'ShearLine' && inspectorDraft.meteoLinePattern === 'double-dashed') &&
+      !(plotType === 'ConvergenceLine' && !inspectorDraft.meteoShowConvergenceCue);
 
-    if (hasPhase) {
+    if (caps.hasPhase) {
       patch.phase = inspectorDraft.meteoPhase === 1 ? 1 : 0;
     }
-    if (hasSpacing) {
+    if (spacingActive) {
       const spacing = Number(inspectorDraft.meteoSymbolSpacingPx);
       if (Number.isFinite(spacing) && spacing > 0) {
         patch.symbolSpacingPx = Math.max(16, Math.min(160, Math.round(spacing)));
       }
     }
-    if (hasLinePattern) {
+    if (caps.hasLinePattern) {
       patch.linePattern = inspectorDraft.meteoLinePattern || undefined;
     }
-    if (plotType === 'ConvergenceLine') {
+    if (caps.hasConvergenceCue) {
       patch.showConvergenceCue = Boolean(inspectorDraft.meteoShowConvergenceCue);
     }
-    if (plotType === 'ThunderstormArea') {
+    if (caps.hasDecorations) {
       patch.showDecorations = Boolean(inspectorDraft.meteoShowDecorations);
+    }
+    if (caps.hasIntensity) {
       const intensityText = inspectorDraft.meteoIntensity.trim();
       patch.intensity = intensityText ? intensityText : undefined;
     }
@@ -1450,7 +1411,7 @@ export function usePlotStudio(mapTarget: Ref<HTMLElement | null>) {
     patch.level = Number.isFinite(parsedLevel) ? parsedLevel : undefined;
     patch.levelType = inspectorDraft.meteoLevelType || undefined;
 
-    if (plotType === 'JetAxis') {
+    if (caps.hasValueUnit) {
       const valStr = String(inspectorDraft.meteoValue ?? '').trim();
       const parsedVal = valStr === '' ? Number.NaN : Number(valStr);
       patch.value = Number.isFinite(parsedVal) ? parsedVal : undefined;
@@ -1586,12 +1547,12 @@ export function usePlotStudio(mapTarget: Ref<HTMLElement | null>) {
     liveMessage.value = lastSelfIntersectionResult.value;
   }
 
-  function runUndo() {
+  function runHistoryStep(direction: 'undo' | 'redo') {
     const plot = plotRef.value;
     if (!plot) return;
     const prevSelectedId = selectedIds.value.length === 1 ? selectedIds.value[0] : null;
     editControlRef.value?.clear();
-    const ok = plot.history.undo();
+    const ok = direction === 'undo' ? plot.history.undo() : plot.history.redo();
     if (ok && prevSelectedId) {
       const stillExists = plot.store.get(prevSelectedId);
       if (stillExists) {
@@ -1602,26 +1563,22 @@ export function usePlotStudio(mapTarget: Ref<HTMLElement | null>) {
       }
     }
     syncFeatures();
-    liveMessage.value = ok ? '已撤销上一步操作。' : '没有可撤销的历史记录。';
+    liveMessage.value =
+      direction === 'undo'
+        ? ok
+          ? '已撤销上一步操作。'
+          : '没有可撤销的历史记录。'
+        : ok
+          ? '已重做操作。'
+          : '没有可重做的历史记录。';
+  }
+
+  function runUndo() {
+    runHistoryStep('undo');
   }
 
   function runRedo() {
-    const plot = plotRef.value;
-    if (!plot) return;
-    const prevSelectedId = selectedIds.value.length === 1 ? selectedIds.value[0] : null;
-    editControlRef.value?.clear();
-    const ok = plot.history.redo();
-    if (ok && prevSelectedId) {
-      const stillExists = plot.store.get(prevSelectedId);
-      if (stillExists) {
-        plot.store.select([stillExists]);
-        if (!stillExists.get('locked')) {
-          plot.plotEdit.activate(stillExists);
-        }
-      }
-    }
-    syncFeatures();
-    liveMessage.value = ok ? '已重做操作。' : '没有可重做的历史记录。';
+    runHistoryStep('redo');
   }
 
   function beginHistoryTransaction() {
@@ -1873,25 +1830,30 @@ export function usePlotStudio(mapTarget: Ref<HTMLElement | null>) {
     const plot = plotRef.value;
     if (!plot || !coords.length) return;
     execSpatialAction(() => {
-      const created: Feature[] = [];
+      const before = new Set(plot.store.getAll());
       plot.history.transaction(() => {
-        coords.forEach((pt, idx) => {
-          const shape = plot.plotDraw.registry.restore('Marker', [pt], { params: { color: '#2563eb', label: coords.length > 1 ? `${prefix}${idx + 1}` : prefix } });
-          if (!shape) return;
-          const feat = new Feature(shape);
-          feat.set('isPlot', true);
-          feat.set('plotType', 'Marker');
-          feat.set('markerManagedStyle', true);
-          feat.set('group', '空间计算');
-          feat.set('name', coords.length > 1 ? `${prefix} #${idx + 1}` : prefix);
-          const resolved = plot.plotDraw.registry.resolveStyle('Marker', { params: { color: '#2563eb', label: coords.length > 1 ? `${prefix}${idx + 1}` : prefix } });
-          if (resolved) feat.setStyle(resolved);
-          plot.plotDraw.drawLayer.getSource()?.addFeature(feat);
-          created.push(feat);
-        });
+        plot.plotUtils.addFeatures(
+          coords.map((pt, idx) => ({
+            type: 'Feature',
+            geometry: { type: 'Point', coordinates: pt },
+            properties: {
+              type: 'Marker',
+              points: [pt],
+              params: {
+                color: '#2563eb',
+                label: coords.length > 1 ? `${prefix}${idx + 1}` : prefix,
+              },
+              attributes: {
+                group: '空间计算',
+                name: coords.length > 1 ? `${prefix} #${idx + 1}` : prefix,
+              },
+            },
+          })),
+        );
+        const created = plot.store.getAll().filter((f) => !before.has(f));
         if (created.length) plot.store.select(created);
       });
-      return created;
+      return plot.store.getAll().filter((f) => !before.has(f));
     }, (res) => `已在地图生成 ${res.length} 个计算结果点。`);
   }
 
@@ -1958,7 +1920,7 @@ export function usePlotStudio(mapTarget: Ref<HTMLElement | null>) {
     try {
       const data = JSON.parse(raw);
       if (data && data.type === 'FeatureCollection' && Array.isArray(data.features)) {
-        if (isMeteorologicalFeatureCollection(data)) {
+        if (isMeteorologicalGeoJSON(data)) {
           const imported = importMeteorologicalGeoJSON(plot, data);
           syncFeatures();
           liveMessage.value = `已导入气象 GeoJSON（${imported.length} 个要素）。`;
@@ -2244,10 +2206,10 @@ export function usePlotStudio(mapTarget: Ref<HTMLElement | null>) {
 
     // Edit activate/deactivate listeners
     const onEditActivate = () => {
-      syncHistoryAndSelection();
+      syncHistoryAndSelection(false);
     };
     const onEditDeactivate = () => {
-      syncHistoryAndSelection();
+      syncHistoryAndSelection(false);
     };
     plot.plotEdit.on('activePlotChange', onEditActivate);
     plot.plotEdit.on('deactivatePlot', onEditDeactivate);
@@ -2453,6 +2415,7 @@ export function usePlotStudio(mapTarget: Ref<HTMLElement | null>) {
     spatialSimplifyTolerance,
     spatialMetrics,
     featuresList,
+    meteorologicalCount,
     selectedIds,
     selectedFeatures,
     primarySelectedSummary,

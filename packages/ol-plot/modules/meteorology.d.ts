@@ -167,6 +167,11 @@ export declare function mergeMeteorologicalTheme(overrides?: MeteorologicalTheme
 
 export declare function isMeteorologicalType(type: unknown): type is MeteorologicalType;
 
+export declare function isMeteorologicalGeoJSON(
+  data: unknown,
+  options?: { typeAliases?: Record<string, MeteorologicalType> },
+): boolean;
+
 export declare function registerMeteorologicalShapes(
   registry: Plot['plotDraw']['registry'],
   options?: RegisterMeteorologyOptions,

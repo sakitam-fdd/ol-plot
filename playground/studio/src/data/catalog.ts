@@ -59,6 +59,153 @@ export interface ScenarioPreset {
   scene: PlotScene;
 }
 
+export interface MeteorologicalUiCapabilities {
+  isFront: boolean;
+  isDirectional: boolean;
+  hasPhase: boolean;
+  hasSpacing: boolean;
+  hasLinePattern: boolean;
+  hasConvergenceCue: boolean;
+  hasDecorations: boolean;
+  hasValueUnit: boolean;
+  hasIntensity: boolean;
+}
+
+export const METEOROLOGICAL_UI_CAPABILITIES: Record<MeteorologicalType, MeteorologicalUiCapabilities> = {
+  ColdFront: {
+    isFront: true,
+    isDirectional: false,
+    hasPhase: false,
+    hasSpacing: true,
+    hasLinePattern: false,
+    hasConvergenceCue: false,
+    hasDecorations: false,
+    hasValueUnit: false,
+    hasIntensity: false,
+  },
+  WarmFront: {
+    isFront: true,
+    isDirectional: false,
+    hasPhase: false,
+    hasSpacing: true,
+    hasLinePattern: false,
+    hasConvergenceCue: false,
+    hasDecorations: false,
+    hasValueUnit: false,
+    hasIntensity: false,
+  },
+  StationaryFront: {
+    isFront: true,
+    isDirectional: false,
+    hasPhase: true,
+    hasSpacing: true,
+    hasLinePattern: false,
+    hasConvergenceCue: false,
+    hasDecorations: false,
+    hasValueUnit: false,
+    hasIntensity: false,
+  },
+  OccludedFront: {
+    isFront: true,
+    isDirectional: false,
+    hasPhase: true,
+    hasSpacing: true,
+    hasLinePattern: false,
+    hasConvergenceCue: false,
+    hasDecorations: false,
+    hasValueUnit: false,
+    hasIntensity: false,
+  },
+  RidgeAxis: {
+    isFront: false,
+    isDirectional: false,
+    hasPhase: false,
+    hasSpacing: false,
+    hasLinePattern: true,
+    hasConvergenceCue: false,
+    hasDecorations: false,
+    hasValueUnit: false,
+    hasIntensity: false,
+  },
+  TroughAxis: {
+    isFront: false,
+    isDirectional: false,
+    hasPhase: false,
+    hasSpacing: false,
+    hasLinePattern: true,
+    hasConvergenceCue: false,
+    hasDecorations: false,
+    hasValueUnit: false,
+    hasIntensity: false,
+  },
+  ShearLine: {
+    isFront: false,
+    isDirectional: false,
+    hasPhase: false,
+    hasSpacing: true,
+    hasLinePattern: true,
+    hasConvergenceCue: false,
+    hasDecorations: false,
+    hasValueUnit: false,
+    hasIntensity: false,
+  },
+  ConvergenceLine: {
+    isFront: false,
+    isDirectional: false,
+    hasPhase: false,
+    hasSpacing: true,
+    hasLinePattern: false,
+    hasConvergenceCue: true,
+    hasDecorations: false,
+    hasValueUnit: false,
+    hasIntensity: false,
+  },
+  SquallLine: {
+    isFront: false,
+    isDirectional: false,
+    hasPhase: false,
+    hasSpacing: false,
+    hasLinePattern: true,
+    hasConvergenceCue: false,
+    hasDecorations: false,
+    hasValueUnit: false,
+    hasIntensity: false,
+  },
+  JetAxis: {
+    isFront: false,
+    isDirectional: true,
+    hasPhase: false,
+    hasSpacing: true,
+    hasLinePattern: false,
+    hasConvergenceCue: false,
+    hasDecorations: false,
+    hasValueUnit: true,
+    hasIntensity: false,
+  },
+  Streamline: {
+    isFront: false,
+    isDirectional: true,
+    hasPhase: false,
+    hasSpacing: true,
+    hasLinePattern: false,
+    hasConvergenceCue: false,
+    hasDecorations: false,
+    hasValueUnit: false,
+    hasIntensity: false,
+  },
+  ThunderstormArea: {
+    isFront: false,
+    isDirectional: false,
+    hasPhase: false,
+    hasSpacing: false,
+    hasLinePattern: false,
+    hasConvergenceCue: false,
+    hasDecorations: true,
+    hasValueUnit: false,
+    hasIntensity: true,
+  },
+};
+
 export const CATEGORY_LABELS: Record<ToolCategory | 'all', string> = {
   all: '全部符号',
   meteorology: '气象标绘',

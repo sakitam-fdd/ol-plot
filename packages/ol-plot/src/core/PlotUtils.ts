@@ -11,12 +11,16 @@ import { BASE_LAYERNAME } from '@/constants';
 import type olPlot from '@/base';
 import PlotTextBox from '@/geometry/Text/PlotTextBox';
 import { annotationStyle } from './annotations';
-import { cloneParamsRecord, isManagedStyle } from './managedParams';
+import { cloneParamsRecord, isManagedStyle, syncFeatureShapeParams } from './managedParams';
 import StyleFactory from '../utils/factory';
 import { createShape } from './shapes';
 
 function hasCustomRenderer(style: unknown): boolean {
-  return style instanceof Style && typeof style.getRenderer === 'function' && Boolean(style.getRenderer());
+  if (!(style instanceof Style)) return false;
+  const hasRenderer = typeof style.getRenderer === 'function' && Boolean(style.getRenderer());
+  const hasHitRenderer =
+    typeof style.getHitDetectionRenderer === 'function' && Boolean(style.getHitDetectionRenderer());
+  return hasRenderer || hasHitRenderer;
 }
 
 class PlotUtils {
@@ -562,15 +566,7 @@ class PlotUtils {
                 }
                 feat.set('plotType', props.type);
                 feat.set('isPlot', true);
-                const shapeEnvelope = shape.get('params');
-                const mergedParams = cloneParamsRecord(shapeEnvelope?.params ?? props?.params);
-                if (mergedParams !== undefined) {
-                  feat.set('params', mergedParams);
-                  shape.set('params', {
-                    ...(shapeEnvelope && typeof shapeEnvelope === 'object' ? shapeEnvelope : {}),
-                    params: cloneParamsRecord(mergedParams),
-                  });
-                }
+                const mergedParams = syncFeatureShapeParams(feat, shape, props?.params);
                 const geometry = feat.getGeometry();
                 if (geometry) _extents.push(geometry.getExtent());
                 if (props.annotation) {

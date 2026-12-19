@@ -436,6 +436,7 @@ function release() {
 | --- | --- |
 | `registerMeteorologicalShapes(registry, options?)` | 注册全部 12 类气象图形并返回幂等卸载函数 |
 | `isMeteorologicalType(type)` | 类型守卫，判断是否为 12 类 `PascalCase` 气象类型之一 |
+| `isMeteorologicalGeoJSON(data, options?)` | 判断输入 JSON 是否为合法的气象 GeoJSON `FeatureCollection`（兼容 `PascalCase`、内置 `snake_case` 与可选 `typeAliases`） |
 | `updateMeteorologicalParams(plot, id, patch)` | 合并更新气象 `params`，经 `PlotStore` 提交以支持实时重绘与撤销/重做 |
 | `flipMeteorologicalSide(plot, id)` | 一键翻转 4 类锋面的 `symbolSide`（静止锋稳定交换红半圆与蓝三角两侧且不改 `phase`），其他类型返回 `false` |
 | `reverseMeteorologicalDirection(plot, id)` | 一键切换 `JetAxis` / `Streamline` 的 `flowDirection`（不反转控制点数组顺序），其他类型返回 `false` |
@@ -446,8 +447,8 @@ function release() {
 ### 最小可运行示例
 
 ```ts
-import Map from 'ol/Map'
-import View from 'ol/View'
+import Map from 'ol/Map.js'
+import View from 'ol/View.js'
 import Plot from 'ol-plot/core'
 import 'ol-plot/core.css'
 import {
