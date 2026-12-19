@@ -695,13 +695,13 @@ export const PLOT_TOOL_CATALOG: PlotToolDefinition[] = [
     categoryLabel: CATEGORY_LABELS.point,
     minPoints: 2,
     maxPoints: 2,
-    supportsDrag: false,
+    supportsDrag: true,
     finishRule: 'auto-2',
     pointPrompts: [
-      '单击确定【文本框起始角点】',
-      '单击【对角结束点】生成可编辑文本框（输入文字后失焦保存）',
+      '单击（或按住拖拽）确定【文本框起始角点】',
+      '单击【对角结束点】（或松开拖拽）生成可编辑文本框',
     ],
-    guideHint: '依次单击对角两点放置可编辑文本 Overlay（输入内容后失焦保存）。',
+    guideHint: '按住拖拽或依次单击对角两点放置可编辑文本 Overlay（输入内容后失焦保存）。',
   },
   {
     id: 'Pennant',

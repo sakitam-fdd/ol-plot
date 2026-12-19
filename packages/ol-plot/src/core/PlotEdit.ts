@@ -382,6 +382,8 @@ class PlotEdit extends Observable {
 
   private readonly lease: MapInteractionLease;
 
+  private consumed = new WeakSet<object>();
+
   private mouseStart?: number[];
 
   private activeControlPointId: string | null;
@@ -1275,9 +1277,12 @@ class PlotEdit extends Observable {
   /**
    * 取消激活工具
    */
-  public deactivate() {
+  public deactivate(event?: { originalEvent?: object }) {
     this.canvasRenderer?.finishSequence();
-    if (this.activePlot) this.ctx?.store.commit(this.activePlot);
+    if (this.activePlot) {
+      if (event?.originalEvent) this.consumed.add(event.originalEvent);
+      this.ctx?.store.commit(this.activePlot);
+    }
     window.clearTimeout(this.activeTimer);
     if (this.activePlot) {
       this.dispatchEvent(
@@ -1298,6 +1303,10 @@ class PlotEdit extends Observable {
     this.activeControlPointId = null;
     this.startPoint = null;
     this.ghostControlPoints = [];
+  }
+
+  public shouldIgnoreMapEvent(event: { originalEvent?: object }): boolean {
+    return Boolean(event?.originalEvent && this.consumed.has(event.originalEvent));
   }
 
   protected disposeInternal() {

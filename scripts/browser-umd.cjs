@@ -36,7 +36,9 @@ async function run(browser, root) {
       window.pairs++;
     });
     window.viewState = () => [...map.getView().getCenter(), map.getView().getResolution(), zoom.getActive()];
-    window.begin = (continuous) => plot.plotDraw.activate('Point', { continuous });
+    window.begin = (continuous, stopClick) =>
+      plot.plotDraw.activate('Point', stopClick === undefined ? { continuous } : { continuous, stopClick });
+    window.clearPlot = () => plot.plotUtils.removeAllFeatures();
     window.check = () => {
       if (plot.store.getAll().length !== 3 || !plot.plotDraw.isDrawing()) throw Error('continuous drawing');
       plot.plotDraw.cancel();
@@ -68,7 +70,14 @@ async function run(browser, root) {
   await page.mouse.click(180, 140);
   await page.mouse.click(580, 360);
   await page.waitForTimeout(550);
-  assert.equal(await page.evaluate(() => window.pairs), 1, 'the rapid clicks must be paired by OL');
+  assert.equal(await page.evaluate(() => window.pairs), 0, 'default stopClick must suppress paired dblclick');
+  assert.deepEqual(await page.evaluate(() => viewState()), before, version + ' point then distant click (stopClick)');
+  await page.evaluate(() => clearPlot());
+  await page.evaluate(() => begin(false, false));
+  await page.mouse.click(180, 140);
+  await page.mouse.click(580, 360);
+  await page.waitForTimeout(550);
+  assert.equal(await page.evaluate(() => window.pairs), 1, 'the rapid clicks must be paired by OL when stopClick is false');
   assert.deepEqual(await page.evaluate(() => viewState()), before, version + ' point then distant click');
   await page.evaluate(() => begin(true));
   await page.mouse.click(200, 200);

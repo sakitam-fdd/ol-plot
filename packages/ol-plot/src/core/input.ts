@@ -13,6 +13,7 @@ export function resolveCoordinate(
   angleStep?: number,
   report?: (kind: string) => void,
   exclude?: object,
+  avoidAxisCollapse = false,
 ): Coordinate {
   if (!snap && !angleStep) return coordinate;
   const pixel = map.getPixelFromCoordinate(coordinate) as Coordinate;
@@ -68,7 +69,7 @@ export function resolveCoordinate(
         if (geometry) consider(geometry.getClosestPoint(coordinate), '边');
       });
     if (best) return hit();
-    if (last && snap.axis) {
+    if (last && snap.axis && !avoidAxisCollapse) {
       const [x, y] = map.getPixelFromCoordinate(last);
       consider(map.getCoordinateFromPixel([pixel[0], y]), '水平');
       consider(map.getCoordinateFromPixel([x, pixel[1]]), '垂直');
@@ -87,6 +88,9 @@ export function resolveCoordinate(
     const dx = coordinate[0] - last[0];
     const dy = coordinate[1] - last[1];
     const angle = Math.round(Math.atan2(dy, dx) / step) * step;
+    if (avoidAxisCollapse && (Math.abs(Math.cos(angle)) < 1e-6 || Math.abs(Math.sin(angle)) < 1e-6)) {
+      return coordinate;
+    }
     const length = Math.hypot(dx, dy);
     return [last[0] + Math.cos(angle) * length, last[1] + Math.sin(angle) * length];
   }
@@ -114,6 +118,30 @@ export function dragMode(
     if (hybrid && clickStarted) {
       clickStarted = false;
       event.preventDefault?.();
+      const finishingId = event.originalEvent?.pointerId;
+      let guarded = true;
+      let suppressFinishingUp: (upEvent: any) => boolean;
+      const cleanupFinishGuard = () => {
+        if (!guarded) return;
+        guarded = false;
+        map.removeEventListener('pointerup', suppressFinishingUp);
+        map.removeEventListener('pointercancel', suppressFinishingUp);
+        if (typeof window !== 'undefined') {
+          window.removeEventListener('blur', cleanupFinishGuard);
+        }
+      };
+      suppressFinishingUp = (upEvent: any) => {
+        const upId = upEvent?.originalEvent?.pointerId;
+        if (finishingId !== undefined && upId !== undefined && upId !== finishingId) return true;
+        cleanupFinishGuard();
+        upEvent?.preventDefault?.();
+        return false;
+      };
+      map.addEventListener('pointerup', suppressFinishingUp);
+      map.addEventListener('pointercancel', suppressFinishingUp);
+      if (typeof window !== 'undefined') {
+        window.addEventListener('blur', cleanupFinishGuard);
+      }
       end(event);
       return false;
     }

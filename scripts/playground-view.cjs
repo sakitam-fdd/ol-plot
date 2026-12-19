@@ -18,8 +18,10 @@ async function verify(browser, url, docs, width) {
   const bounds = await map.boundingBox();
   const x = Math.round(bounds.x + bounds.width * 0.32),
     y = Math.round(bounds.y + bounds.height * 0.4);
+  const x2 = Math.round(bounds.x + bounds.width * 0.63),
+    y2 = Math.round(bounds.y + bounds.height * 0.64);
   await page.mouse.click(x, y);
-  await page.mouse.click(Math.round(bounds.x + bounds.width * 0.63), Math.round(bounds.y + bounds.height * 0.64));
+  await page.mouse.click(x2, y2);
   await page.waitForTimeout(650);
   const handle = page.locator('.plot-helper-control-point-div[data-vertex="1"]');
   async function checkPosition() {
@@ -33,6 +35,15 @@ async function verify(browser, url, docs, width) {
       JSON.stringify({ url, width, shift }),
     );
     console.log(docs ? 'docs' : 'single', width, 'shift', shift);
+  }
+  const hitCanvas = await page.evaluate(
+    ([px, py]) => document.elementFromPoint(px, py)?.tagName === 'CANVAS',
+    [x2, y2],
+  );
+  assert.equal(await handle.count(), hitCanvas ? 0 : 1);
+  if (hitCanvas) {
+    await page.mouse.click(x, y);
+    await page.waitForTimeout(350);
   }
   await checkPosition();
   const click = (name) => page.getByRole('button', { name, exact: true }).click();

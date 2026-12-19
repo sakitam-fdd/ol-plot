@@ -9,6 +9,7 @@ interface PlotOptions {
   isClear?: boolean
   zoomToExtent?: boolean
   pointTolerance?: number
+  stopClick?: boolean
   historyLimit?: number
   editRenderer?: 'dom' | 'canvas'
   controlPointStyle?: PlotControlPointStyle
@@ -46,10 +47,10 @@ plot.plotDraw.on('drawEnd', ({ feature, plotType }) => {})
 
 ```ts
 map.on('singleclick', (event) => {
-  if (plot.plotDraw.shouldIgnoreMapEvent(event)) return
+  if (plot.shouldIgnoreMapEvent(event)) return
   const feature = map.forEachFeatureAtPixel(event.pixel, (item) => item)
   if (feature?.get('isPlot')) plot.plotEdit.activate(feature)
-  else plot.plotEdit.deactivate()
+  else plot.plotEdit.deactivate(event)
 })
 ```
 
@@ -139,8 +140,9 @@ draw.activate(PlotTypes.POLYGON, {
 - `finish()` 只提交确认点，失败返回 `false`。可通过 `plotDraw.canFinish()`、`plotDraw.canUndo()`、`plotDraw.canRedo()` 查询当前草稿会话按钮可用态（适合驱动触屏“回退一点 / 完成绘制”按钮的 `:disabled` 状态）。草稿的 `undo()`、`redo()` 与已完成操作历史分开。`cancel()` 触发 `drawCancel`，`deactivate()` 静默退出。
 - `style` 在 `drawStart` 前应用。可在 `snap.sources` 指定业务 VectorSource 数组，默认使用正式绘制层。吸附优先于 `angleStep`（度）。
 - `axis` 按屏幕水平或垂直对齐上一个点，`extension` 沿最后一段前向延长，`intersection` 计算局部线段交点。三项默认关闭。依次检查闭合、顶点与中点、交点、边、轴线与延长线。交点最多使用容差范围内包围盒相交的前 64 条候选线段，密集场景可能跳过部分交点。
-- `drawMethod: 'drag'` 支持任意固定 2 点图形（含内置矩形/圆/椭圆/箭头/旗标、扩展 `RegularPolygon`/`Star` 及自定义 `maxPoints === 2` 图形）以及 `FreeHandLine` / `FreePolygon`。自由手绘提交时默认执行像素容差道格拉斯-普克抽稀（可通过 `simplifyTolerancePx` 调整），防止产生数百个冗余控制点。多指或指针取消会丢弃正在拖绘的草稿。
-- 在宿主的 `singleclick` 回调中使用上面编辑示例的 `shouldIgnoreMapEvent`。它检查原始事件对象，需传入未复制的地图事件。
+- `drawMethod: 'drag'` 支持任意固定 2 点图形（含内置矩形/圆/椭圆/箭头/旗标、扩展 `RegularPolygon`/`Star` 及自定义 `maxPoints === 2` 图形）、`TextArea` 以及 `FreeHandLine` / `FreePolygon`；`TextArea` 默认采用 `'auto'`（同时支持单击两点与拖拽拉框）。自由手绘提交时默认执行像素容差道格拉斯-普克抽稀（可通过 `simplifyTolerancePx` 调整），防止产生数百个冗余控制点。多指或指针取消会丢弃正在拖绘的草稿。
+- `stopClick` 默认开启（`true`，可在 `new Plot(map, { stopClick: false })` 或单次 `activate(type, { stopClick: false })` 中关闭）：绘制落点会在 `pointerup` 阶段抑制 OpenLayers 合成 `click` / `singleclick` / `dblclick`，避免穿透触发底图或外部业务图层的点击事件。如显式关闭 `stopClick` 或需要同时过滤 `plotEdit.deactivate(event)` 退出编辑的那次点击，可在宿主 `singleclick` 回调中使用 `plot.shouldIgnoreMapEvent(event)`（合并 `plotDraw` 与 `plotEdit`，旧 `plot.plotDraw.shouldIgnoreMapEvent(event)` 继续保留；需传入未复制的地图事件以校验原始事件对象）。
+- `showVertices: true` 在绘制期渲染独立样式的草图顶点，鼠标设备在首点落定前即会惰性显示跟随圆点（触控设备不显示悬空点）；`showAnchor: true` 可开启全视口十字辅助准星线。
 
 ## 注册与精确绘制
 
@@ -173,7 +175,8 @@ const removeGrid = registry.registerBehavior('grid', ([x, y]) => [
   Math.round(x / 10) * 10, Math.round(y / 10) * 10,
 ])
 const removeMode = registry.registerMode('twoClicks', ({ map, add }) => {
-  const click = (event: { coordinate: number[] }) => add([event.coordinate[0], event.coordinate[1]])
+  const click = (event: { coordinate: number[]; originalEvent?: object }) =>
+    add([event.coordinate[0], event.coordinate[1]], event.originalEvent)
   map.on('click', click)
   return () => map.un('click', click)
 })

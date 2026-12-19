@@ -117,7 +117,22 @@ export function exportGeoJSON(
     let outProps: Record<string, unknown> = text
       ? { label: properties.value }
       : ((properties.attributes as Record<string, unknown>) ?? {});
-    if (preservePlotMeta && !text && Array.isArray(properties.points)) {
+    if (preservePlotMeta && text) {
+      const meta: Record<string, unknown> = {
+        plotType: PlotTypes.TEXTAREA,
+        value: properties.value ?? '',
+      };
+      if (typeof properties.width === 'number' && Number.isFinite(properties.width)) meta.width = properties.width;
+      if (typeof properties.height === 'number' && Number.isFinite(properties.height)) meta.height = properties.height;
+      if (properties.style && typeof properties.style === 'object' && !Array.isArray(properties.style)) {
+        meta.style = properties.style;
+      }
+      outProps = {
+        ...outProps,
+        plotType: PlotTypes.TEXTAREA,
+        _olPlot: meta,
+      };
+    } else if (preservePlotMeta && !text && Array.isArray(properties.points)) {
       const meta: Record<string, unknown> = {
         plotType: properties.type,
         points: convert(properties.points, data.projection, 'EPSG:4326'),
@@ -164,6 +179,26 @@ export function importGeoJSON(
       !Array.isArray(propsObj._olPlot)
         ? (propsObj._olPlot as Record<string, unknown>)
         : undefined;
+
+    if (plotMeta && plotMeta.plotType === PlotTypes.TEXTAREA && geometry.type === 'Point') {
+      const coordinates = convert(geometry.coordinates, 'EPSG:4326', 'EPSG:4326');
+      const value =
+        typeof plotMeta.value === 'string' ? plotMeta.value : typeof propsObj?.label === 'string' ? propsObj.label : '';
+      return {
+        type: 'Feature',
+        geometry: { type: 'PlotText', coordinates },
+        properties: {
+          id,
+          width: typeof plotMeta.width === 'number' && Number.isFinite(plotMeta.width) ? plotMeta.width : undefined,
+          height: typeof plotMeta.height === 'number' && Number.isFinite(plotMeta.height) ? plotMeta.height : undefined,
+          style:
+            plotMeta.style && typeof plotMeta.style === 'object' && !Array.isArray(plotMeta.style)
+              ? plotMeta.style
+              : undefined,
+          value,
+        },
+      };
+    }
 
     if (plotMeta && typeof plotMeta.plotType === 'string' && Array.isArray(plotMeta.points)) {
       const metaPoints = plotMeta.points.map((pt) => convert(pt, 'EPSG:4326', 'EPSG:4326')) as Coordinate[];

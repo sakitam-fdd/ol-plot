@@ -54,6 +54,8 @@ export interface PlotOptions {
   zoomToExtent?: boolean;
   /** Minimum pointer movement, in CSS pixels, accepted as a new control point. */
   pointTolerance?: number;
+  /** Suppress map click, singleclick and dblclick events during drawing. Default: true. */
+  stopClick?: boolean;
   /** Douglas-Peucker simplification tolerance in CSS pixels for FreeHandLine/FreePolygon commits (0 disables). Default: 2.5. */
   simplifyTolerancePx?: number;
   /** Wrap vector features horizontally across the antimeridian. Default: false. */
@@ -70,6 +72,8 @@ export interface PlotFeatureParams {
   continuous?: boolean;
   annotation?: PlotAnnotation;
   drawMethod?: 'click' | 'drag' | 'auto';
+  /** Override PlotOptions.stopClick for this drawing session. Default: true. */
+  stopClick?: boolean;
   /** Override freehand Douglas-Peucker simplification tolerance in CSS px (0 disables). */
   simplifyTolerancePx?: number;
   showAnchor?: boolean;
@@ -177,7 +181,7 @@ export interface PlotShapeDefinition {
 
 export type PlotMode = (context: {
   map: Map;
-  add: (point: Coordinate) => void;
+  add: (point: Coordinate, originalEvent?: object) => void;
   preview: (point: Coordinate) => void;
   finish: () => boolean;
   cancel: () => void;

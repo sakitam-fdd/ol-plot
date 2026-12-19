@@ -45,7 +45,7 @@ jobs:
           pnpm --dir playground/vue3 build
           pnpm --dir playground/studio build
           pnpm docs:build
-          npm install --prefix "$RUNNER_TEMP/browser" --no-audit --no-fund playwright@1.56.1
+          npm install --prefix "$RUNNER_TEMP/browser" --no-audit --no-fund playwright@1.66.1
           "$RUNNER_TEMP/browser/node_modules/.bin/playwright" install --with-deps chromium
           NODE_PATH="$RUNNER_TEMP/browser/node_modules" bash scripts/browser-checks.sh
           mkdir -p "$RUNNER_TEMP/ol6"

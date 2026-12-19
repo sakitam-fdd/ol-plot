@@ -27,13 +27,22 @@ class RectAngle extends Polygon {
     this.type = PlotTypes.RECTANGLE;
     this.fixPointCount = 2;
     this.set('params', params);
-    const isFill = params?.isFill ?? params?.params?.isFill;
-    this.isFill = isFill === false ? false : true;
+    this.isFill = true;
+    this.resolveIsFill();
     if (points && points.length > 0) {
       this.setPoints(points);
     } else if (coordinates && coordinates.length > 0) {
       this.setCoordinates(coordinates);
     }
+  }
+
+  private resolveIsFill(): boolean {
+    const envelope = this.get('params') as
+      { isFill?: unknown; params?: { isFill?: unknown }; attributes?: { isFill?: unknown } } | undefined;
+    const raw = envelope?.params?.isFill ?? envelope?.isFill ?? envelope?.attributes?.isFill;
+    const resolved = raw === false ? false : true;
+    this.isFill = resolved;
+    return resolved;
   }
 
   /**
@@ -48,12 +57,13 @@ class RectAngle extends Polygon {
    * 执行动作
    */
   generate() {
+    const isFill = this.resolveIsFill();
     if (this.points.length === 2) {
       const start = this.points[0];
       const end = this.points[1];
       const { du, dv, toWorld } = createOrientedFrame(start, end, readShapeRotation(this.get('params')));
       let coordinates: Point[][];
-      if (this.isFill) {
+      if (isFill) {
         const minU = Math.min(0, du);
         const maxU = Math.max(0, du);
         const minV = Math.min(0, dv);

@@ -459,4 +459,45 @@ describe('Multi-module & multi-Plot InteractionLease integration', () => {
     expect(dp.getActive()).toBe(true);
     expect(targetElement.style.cursor).toBe('default');
   });
+
+  test('AC-1 & AC-2: TextArea default auto drawMode leases DragPan and DoubleClickZoom and restores initial states on finish/cancel/dispose', () => {
+    stubDomGlobals();
+    const targetElement = { style: { cursor: 'default' }, addEventListener: vi.fn(), removeEventListener: vi.fn() };
+    const dpEnabled = new DragPan();
+    dpEnabled.setActive(true);
+    const dpDisabled = new DragPan();
+    dpDisabled.setActive(false);
+    const dcz = new DoubleClickZoom();
+    dcz.setActive(false);
+    const { map } = createMockMap({
+      dragPans: [dpEnabled, dpDisabled],
+      doubleClickZooms: [dcz],
+      targetElement,
+    });
+
+    const plotA = new Plot(map);
+    const plotB = new Plot(map);
+
+    // TextArea default 'auto' acquires dragPan + doubleClickZoom without touching initially-disabled snapshot
+    plotA.plotDraw.activate(PlotTypes.TEXTAREA);
+    expect(dpEnabled.getActive()).toBe(false);
+    expect(dpDisabled.getActive()).toBe(false);
+    expect(dcz.getActive()).toBe(false);
+
+    // Cancel restores initial states accurately (dpEnabled -> true, dpDisabled -> false, dcz -> false)
+    plotA.plotDraw.cancel();
+    expect(dpEnabled.getActive()).toBe(true);
+    expect(dpDisabled.getActive()).toBe(false);
+    expect(dcz.getActive()).toBe(false);
+
+    // Concurrent second Plot holding dragPan stays disabled when TextArea disposes
+    plotA.plotDraw.activate(PlotTypes.TEXTAREA);
+    plotB.plotDraw.activate(PlotTypes.RECTANGLE, { drawMethod: 'drag' });
+    plotA.plotDraw.dispose();
+    expect(dpEnabled.getActive()).toBe(false);
+    plotB.plotDraw.dispose();
+    expect(dpEnabled.getActive()).toBe(true);
+    expect(dpDisabled.getActive()).toBe(false);
+    expect(dcz.getActive()).toBe(false);
+  });
 });

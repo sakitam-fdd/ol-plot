@@ -9,6 +9,20 @@ import type olPlot from '@/base';
 import type { Coordinate } from '@/types';
 import { touchDrag } from '../../core/touch';
 
+const MIN_TEXTBOX_WIDTH = 40;
+const MIN_TEXTBOX_HEIGHT = 24;
+const EDGE_DRAG_BAND_PX = 6;
+const EDGE_DRAG_THRESHOLD_PX = 4;
+
+function parsePixelSize(value: unknown): number | undefined {
+  if (typeof value === 'number' && Number.isFinite(value) && value > 0) return value;
+  if (typeof value === 'string') {
+    const parsed = parseFloat(value);
+    if (Number.isFinite(parsed) && parsed > 0) return parsed;
+  }
+  return undefined;
+}
+
 interface PlotTextBoxOptions {
   id?: string;
   element?: HTMLElement;
@@ -39,13 +53,23 @@ class PlotTextBox extends Overlay {
   private initialLayout?: PlotTextBoxOptions;
 
   private layout(): PlotTextBoxOptions {
+    const width = this.getWidth();
+    const height = this.getHeight();
+    const element = this.getTextAreaFromContent_();
+    const minHeight = parsePixelSize(element?.style?.minHeight) ?? height;
     return {
       ...this.options_,
       position: this.getPosition()?.slice() as Coordinate,
-      width: this.getWidth(),
-      height: this.getHeight(),
+      width,
+      height,
+      minHeight,
       value: this.getValue(),
-      style: { ...this.getStyle(), width: `${this.getWidth()}px`, height: `${this.getHeight()}px` },
+      style: {
+        ...this.getStyle(),
+        width: `${width}px`,
+        height: `${height}px`,
+        minHeight: `${minHeight}px`,
+      },
     };
   }
 
@@ -102,8 +126,6 @@ class PlotTextBox extends Overlay {
 
   private dragging_: boolean;
 
-  private isFocus_: boolean;
-
   private options_: PlotTextBoxOptions;
 
   private _position: Coordinate | undefined;
@@ -113,6 +135,14 @@ class PlotTextBox extends Overlay {
   private currentPixel_: number[];
 
   private preCursor_ = '';
+
+  private preTextCursor_ = '';
+
+  private dragOffsetPixel_: number[] | null = null;
+
+  private edgeDragStart_: { x: number; y: number } | null = null;
+
+  private edgeDragDownEvent_: MouseEvent | null = null;
 
   // eslint-disable-next-line default-param-last
   constructor(options: PlotTextBoxOptions = {}, parent: olPlot) {
@@ -170,13 +200,6 @@ class PlotTextBox extends Overlay {
     this.dragging_ = false;
 
     /**
-     * 当前气泡是否获取焦点
-     * @type {boolean}
-     * @private
-     */
-    this.isFocus_ = false;
-
-    /**
      * 当前配置信息
      * @type {{}}
      * @private
@@ -212,6 +235,7 @@ class PlotTextBox extends Overlay {
         'handleBlur_',
         'handleClick_',
         'handleDragStart_',
+        'handleEdgeDragCheck_',
         'handleDragEnd_',
         'handleDragDrag_',
         'closeCurrentPlotText',
@@ -238,9 +262,12 @@ class PlotTextBox extends Overlay {
     const _className = options.className || 'ol-plot-text-editor';
     const content = document.createElement('textarea');
     content.className = _className;
-    content.style.width = `${options.width}px`;
-    content.style.height = `${options.height}px`;
-    content.style.minHeight = `${options.minHeight}px`;
+    const initialWidth = parsePixelSize(options.width ?? options.style?.width);
+    const initialHeight = parsePixelSize(options.height ?? options.style?.height);
+    const initialMinHeight = parsePixelSize(options.minHeight ?? options.style?.minHeight) ?? initialHeight;
+    if (initialWidth !== undefined) content.style.width = `${initialWidth}px`;
+    if (initialHeight !== undefined) content.style.height = `${initialHeight}px`;
+    if (initialMinHeight !== undefined) content.style.minHeight = `${initialMinHeight}px`;
     if (options.id) content.setAttribute('id', options.id);
     content.setAttribute('autofocus', 'true');
     autosize(content);
@@ -370,14 +397,16 @@ class PlotTextBox extends Overlay {
   resizeButtonMoveHandler_(event) {
     const pixel_ = event.pixel;
     const element_ = this.getTextAreaFromContent_();
-    if (pixel_.length < 1 || this.currentPixel_.length < 1 || !element_) return;
+    if (!pixel_ || pixel_.length < 2 || this.currentPixel_.length < 2 || !element_) return;
     const _offset = [pixel_[0] - this.currentPixel_[0], pixel_[1] - this.currentPixel_[1]];
-    const _size = [element_.offsetWidth, element_.offsetHeight];
-    const _width = _size[0] + _offset[0] * 2;
-    const _height = _size[1] + _offset[1] * 2;
+    const curWidth = element_.offsetWidth || parsePixelSize(element_.style?.width) || MIN_TEXTBOX_WIDTH;
+    const curHeight = element_.offsetHeight || parsePixelSize(element_.style?.height) || MIN_TEXTBOX_HEIGHT;
+    const _width = Math.max(MIN_TEXTBOX_WIDTH, Math.round(curWidth + _offset[0] * 2));
+    const _height = Math.max(MIN_TEXTBOX_HEIGHT, Math.round(curHeight + _offset[1] * 2));
     setStyle(element_, 'width', `${_width}px`);
     setStyle(element_, 'height', `${_height}px`);
-    this.currentPixel_ = pixel_;
+    setStyle(element_, 'minHeight', `${_height}px`);
+    this.currentPixel_ = [pixel_[0], pixel_[1]];
     this.getMap()?.render();
   }
 
@@ -433,10 +462,17 @@ class PlotTextBox extends Overlay {
     event.preventDefault();
     event.stopPropagation();
     this.startLayout();
-    const nextWidth = Math.max(40, (element_.offsetWidth || parseFloat(element_.style.width) || 60) + dx);
-    const nextHeight = Math.max(24, (element_.offsetHeight || parseFloat(element_.style.height) || 32) + dy);
+    const nextWidth = Math.max(
+      MIN_TEXTBOX_WIDTH,
+      (element_.offsetWidth || parseFloat(element_.style.width) || 60) + dx,
+    );
+    const nextHeight = Math.max(
+      MIN_TEXTBOX_HEIGHT,
+      (element_.offsetHeight || parseFloat(element_.style.height) || 32) + dy,
+    );
     setStyle(element_, 'width', `${nextWidth}px`);
     setStyle(element_, 'height', `${nextHeight}px`);
+    setStyle(element_, 'minHeight', `${nextHeight}px`);
     this.finishLayout();
     this.getMap()?.render();
   }
@@ -464,7 +500,6 @@ class PlotTextBox extends Overlay {
    * @private
    */
   handleFocus_() {
-    this.isFocus_ = true;
     if (this.parent) {
       this.parent.dispatchEvent(
         new PlotEvent('activeTextArea', {
@@ -480,7 +515,6 @@ class PlotTextBox extends Overlay {
    */
   handleBlur_() {
     this.handleDragEnd_();
-    this.isFocus_ = false;
     if (this.parent) {
       this.parent.dispatchEvent(
         new PlotEvent('deactivateTextArea', {
@@ -490,23 +524,99 @@ class PlotTextBox extends Overlay {
     }
   }
 
+  private clearPendingDrag_() {
+    if (this.handleTimer_ !== null) window.clearTimeout(this.handleTimer_);
+    this.handleTimer_ = null;
+    this.edgeDragStart_ = null;
+    this.edgeDragDownEvent_ = null;
+    if (typeof window !== 'undefined') {
+      off(window, 'mousemove', this.handleEdgeDragCheck_);
+    }
+  }
+
+  private isNearEdge_(event: MouseEvent | undefined, textarea: HTMLTextAreaElement | null): boolean {
+    if (!event || !textarea || typeof textarea.getBoundingClientRect !== 'function') return false;
+    if (typeof event.clientX !== 'number' || typeof event.clientY !== 'number') return false;
+    const rect = textarea.getBoundingClientRect();
+    if (!rect || rect.width <= 0 || rect.height <= 0) return false;
+    return (
+      event.clientX - rect.left <= EDGE_DRAG_BAND_PX ||
+      rect.right - event.clientX <= EDGE_DRAG_BAND_PX ||
+      event.clientY - rect.top <= EDGE_DRAG_BAND_PX ||
+      rect.bottom - event.clientY <= EDGE_DRAG_BAND_PX
+    );
+  }
+
+  private beginDrag_(event?: MouseEvent) {
+    const map = this.getMap();
+    if (this.dragging_ || !map) return;
+    this.clearPendingDrag_();
+    this.startLayout();
+    this.dragging_ = true;
+    this.disableMapDragPan();
+    this.preCursor_ = this.element.style.cursor;
+    const textarea = this.getTextAreaFromContent_();
+    this.preTextCursor_ = textarea?.style?.cursor || '';
+    this.element.style.cursor = 'move';
+    if (textarea) textarea.style.cursor = 'move';
+    const downPx = event && typeof map.getEventPixel === 'function' ? map.getEventPixel(event) : null;
+    const pos = this.getPosition() || this._position;
+    const posPx = pos && typeof map.getPixelFromCoordinate === 'function' ? map.getPixelFromCoordinate(pos) : null;
+    if (
+      Array.isArray(downPx) &&
+      downPx.length >= 2 &&
+      Array.isArray(posPx) &&
+      posPx.length >= 2 &&
+      downPx.every(Number.isFinite) &&
+      posPx.every(Number.isFinite)
+    ) {
+      this.dragOffsetPixel_ = [posPx[0] - downPx[0], posPx[1] - downPx[1]];
+    } else {
+      this.dragOffsetPixel_ = null;
+    }
+    on(window, 'mousemove', this.handleDragDrag_);
+    on(this.element, 'mouseup', this.handleDragEnd_);
+  }
+
+  private handleEdgeDragCheck_(event: MouseEvent) {
+    if (!this.edgeDragStart_ || this.dragging_) return;
+    if (!this.isMoveModel()) {
+      this.clearPendingDrag_();
+      return;
+    }
+    const distance = Math.hypot(event.clientX - this.edgeDragStart_.x, event.clientY - this.edgeDragStart_.y);
+    if (distance >= EDGE_DRAG_THRESHOLD_PX) {
+      const downEvent = this.edgeDragDownEvent_ ?? event;
+      event.preventDefault?.();
+      this.beginDrag_(downEvent);
+      this.handleDragDrag_(event);
+    }
+  }
+
   /**
    * 处理拖拽开始
    * @private
    */
-  handleDragStart_() {
+  handleDragStart_(event?: MouseEvent) {
     if (!this.getMap()) return;
-    if (!this.dragging_ && this.isMoveModel() && this.isFocus_) {
+    if (event && typeof event.button === 'number' && event.button !== 0) return;
+    const target = event?.target as HTMLElement | undefined;
+    if (target && (hasClass(target, 'ol-plot-text-editor-close') || hasClass(target, 'ol-plot-text-editor-resize'))) {
+      return;
+    }
+    this.clearPendingDrag_();
+    this.isClick_ = false;
+    if (!this.dragging_ && this.isMoveModel()) {
+      const textarea = this.getTextAreaFromContent_();
+      if (event && this.isNearEdge_(event, textarea)) {
+        this.edgeDragStart_ = { x: event.clientX, y: event.clientY };
+        this.edgeDragDownEvent_ = event;
+        on(window, 'mousemove', this.handleEdgeDragCheck_);
+      }
       this.handleTimer_ = window.setTimeout(() => {
-        if (this.handleTimer_ !== null) window.clearTimeout(this.handleTimer_);
         this.handleTimer_ = null;
-        if (!this.isClick_) {
-          this.startLayout();
-          this.dragging_ = true;
-          this.disableMapDragPan();
-          this.preCursor_ = this.element.style.cursor;
-          on(window, 'mousemove', this.handleDragDrag_);
-          on(this.element, 'mouseup', this.handleDragEnd_);
+        if (!this.isClick_ && !this.dragging_ && this.isMoveModel()) {
+          this.beginDrag_(event);
         }
       }, 300);
     }
@@ -520,8 +630,25 @@ class PlotTextBox extends Overlay {
   handleDragDrag_(event) {
     const map = this.getMap();
     if (this.dragging_ && map) {
+      event?.preventDefault?.();
       this.element.style.cursor = 'move';
-      this._position = map.getEventCoordinate(event) as Coordinate;
+      const textarea = this.getTextAreaFromContent_();
+      if (textarea) textarea.style.cursor = 'move';
+      const eventPixel = typeof map.getEventPixel === 'function' ? map.getEventPixel(event) : null;
+      if (
+        Array.isArray(eventPixel) &&
+        eventPixel.length >= 2 &&
+        eventPixel.every(Number.isFinite) &&
+        this.dragOffsetPixel_ &&
+        typeof map.getCoordinateFromPixel === 'function'
+      ) {
+        this._position = map.getCoordinateFromPixel([
+          eventPixel[0] + this.dragOffsetPixel_[0],
+          eventPixel[1] + this.dragOffsetPixel_[1],
+        ]) as Coordinate;
+      } else {
+        this._position = map.getEventCoordinate(event) as Coordinate;
+      }
       this.setPosition(this._position);
     }
   }
@@ -532,13 +659,15 @@ class PlotTextBox extends Overlay {
    */
   handleDragEnd_() {
     this.isClick_ = false;
-    if (this.handleTimer_ !== null) window.clearTimeout(this.handleTimer_);
-    this.handleTimer_ = null;
+    this.clearPendingDrag_();
     if (this.dragging_) {
       this.finishLayout();
       this.dragging_ = false;
+      this.dragOffsetPixel_ = null;
       this.enableMapDragPan();
       this.element.style.cursor = this.preCursor_;
+      const textarea = this.getTextAreaFromContent_();
+      if (textarea) textarea.style.cursor = this.preTextCursor_;
       off(window, 'mousemove', this.handleDragDrag_);
       off(this.element, 'mouseup', this.handleDragEnd_);
     }
@@ -550,7 +679,8 @@ class PlotTextBox extends Overlay {
    * @private
    */
   handleClick_(event) {
-    if (event.target === this.element) {
+    const textarea = this.getTextAreaFromContent_();
+    if (event.target === this.element || (textarea && event.target === textarea)) {
       this.isClick_ = true;
     } else {
       this.isClick_ = false;
@@ -562,18 +692,19 @@ class PlotTextBox extends Overlay {
    * @returns {boolean}
    */
   isMoveModel() {
+    const textarea = this.getTextAreaFromContent_();
+    if (textarea && typeof textarea.selectionStart === 'number' && typeof textarea.selectionEnd === 'number') {
+      return textarea.selectionStart === textarea.selectionEnd;
+    }
     if (typeof window === 'undefined') return false;
     try {
       const selection = window.getSelection();
-      if (selection) {
-        if (selection.rangeCount === 0) return false;
-        const range = selection.getRangeAt(0);
-        return range.collapsed;
-      }
-
-      return false;
+      if (!selection || selection.rangeCount === 0) return true;
+      const range = selection.getRangeAt(0);
+      return range.collapsed;
     } catch (e) {
       console.error('[ol-plot]: PlotTextBox check move error', e);
+      return false;
     }
   }
 
@@ -581,13 +712,20 @@ class PlotTextBox extends Overlay {
    * 设置样式
    * @param style
    */
-  setStyle(style = {}) {
+  setStyle(style: Record<string, any> = {}) {
     const _element = this.getTextAreaFromContent_();
     if (_element) {
+      const hasExplicitMinHeight = Object.prototype.hasOwnProperty.call(style, 'minHeight') && Boolean(style.minHeight);
       // eslint-disable-next-line no-restricted-syntax
       for (const key in style) {
         if (style[key]) {
           setStyle(_element, key, style[key]);
+        }
+      }
+      if (!hasExplicitMinHeight && style.height) {
+        const parsedHeight = parsePixelSize(style.height);
+        if (parsedHeight !== undefined) {
+          setStyle(_element, 'minHeight', `${parsedHeight}px`);
         }
       }
     }
@@ -616,7 +754,7 @@ class PlotTextBox extends Overlay {
   setValue(value) {
     const _element = this.getTextAreaFromContent_();
     if (_element) {
-      _element.value = value;
+      _element.value = value ?? '';
       if (value) {
         autosize.update(_element);
       }
@@ -642,10 +780,16 @@ class PlotTextBox extends Overlay {
    */
   getWidth() {
     const element_ = this.getTextAreaFromContent_();
-    if (element_ && element_.offsetWidth) {
-      return element_.offsetWidth;
+    if (element_) {
+      if (element_.offsetWidth) {
+        return element_.offsetWidth;
+      }
+      const styleWidth = parsePixelSize(element_.style?.width);
+      if (styleWidth !== undefined) {
+        return styleWidth;
+      }
     }
-    return 0;
+    return parsePixelSize(this.options_.width ?? this.options_.style?.width) ?? 0;
   }
 
   /**
@@ -654,10 +798,16 @@ class PlotTextBox extends Overlay {
    */
   getHeight() {
     const element_ = this.getTextAreaFromContent_();
-    if (element_ && element_.offsetHeight) {
-      return element_.offsetHeight;
+    if (element_) {
+      if (element_.offsetHeight) {
+        return element_.offsetHeight;
+      }
+      const styleHeight = parsePixelSize(element_.style?.height);
+      if (styleHeight !== undefined) {
+        return styleHeight;
+      }
     }
-    return 0;
+    return parsePixelSize(this.options_.height ?? this.options_.style?.height) ?? 0;
   }
 
   /**
@@ -695,7 +845,14 @@ class PlotTextBox extends Overlay {
     }
     super.setMap(map);
     if (map && map instanceof Map) {
-      this.setStyle(merge({ ...DEF_TEXT_STYEL }, this.options_.style || {}));
+      const w = parsePixelSize(this.options_.width ?? this.options_.style?.width);
+      const h = parsePixelSize(this.options_.height ?? this.options_.style?.height);
+      const mh = parsePixelSize(this.options_.minHeight ?? this.options_.style?.minHeight) ?? h;
+      const sizeDefaults: Record<string, unknown> = {};
+      if (w !== undefined) sizeDefaults.width = `${w}px`;
+      if (h !== undefined) sizeDefaults.height = `${h}px`;
+      if (mh !== undefined) sizeDefaults.minHeight = `${mh}px`;
+      this.setStyle(merge({ ...DEF_TEXT_STYEL, ...sizeDefaults }, this.options_.style || {}));
       this.setValue(this.options_.value);
     }
   }

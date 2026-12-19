@@ -196,6 +196,45 @@ describe('area primitives', () => {
     assertFiniteGeometry(outline);
   });
 
+  test('RectAngle resolves isFill dynamically from params, top-level, and legacy attributes', () => {
+    const rect = new RectAngle(
+      [],
+      [
+        [4, 3],
+        [0, 0],
+      ],
+      {},
+    );
+    expect(rect.isFill).toBe(true);
+    expect(ringOf(rect)[0]).toEqual([0, 0]);
+
+    // Dynamic update via nested params (as written by PlotStore.update / syncFeatureShapeParams)
+    rect.set('params', { params: { isFill: false } });
+    rect.setPoints(rect.getPoints());
+    expect(rect.isFill).toBe(false);
+    expect(ringOf(rect)[0]).toEqual([4, 3]);
+    assertClosedRing(ringOf(rect));
+
+    // Dynamic toggle back to filled
+    rect.set('params', { params: { isFill: true } });
+    rect.setPoints(rect.getPoints());
+    expect(rect.isFill).toBe(true);
+    expect(ringOf(rect)[0]).toEqual([0, 0]);
+
+    // Legacy round-trip envelope where isFill landed under properties.attributes
+    const legacyRestored = new RectAngle(
+      [],
+      [
+        [4, 3],
+        [0, 0],
+      ],
+      { type: 'RectAngle', attributes: { isFill: false } },
+    );
+    expect(legacyRestored.isFill).toBe(false);
+    expect(ringOf(legacyRestored)[0]).toEqual([4, 3]);
+    assertClosedRing(ringOf(legacyRestored));
+  });
+
   test('RectInclined1 / RectInclined2 stay finite on degenerate base edges', () => {
     const inclined1 = new RectInclined1(
       [],

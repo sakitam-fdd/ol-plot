@@ -78,6 +78,10 @@ class olPlot extends Observable {
     scene.importGeoJSON(this, data, options);
   }
 
+  public shouldIgnoreMapEvent(event: { originalEvent?: object }): boolean {
+    return this.plotDraw.shouldIgnoreMapEvent(event) || this.plotEdit.shouldIgnoreMapEvent(event);
+  }
+
   /** Release map interactions, overlays and event listeners owned by this instance. */
   public destroy(): void {
     this.editControl?.destroy();

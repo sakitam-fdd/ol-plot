@@ -132,8 +132,8 @@ export function getStyle(element: HTMLElement, styleName: string) {
     styleName = 'cssFloat';
   }
   try {
-    const computed = document.defaultView?.getComputedStyle(element, '');
-    return element.style[styleName] || computed ? computed?.[styleName] : null;
+    const computed = typeof document !== 'undefined' ? document.defaultView?.getComputedStyle?.(element, '') : null;
+    return element.style[styleName] || (computed ? computed[styleName] : null);
   } catch (e) {
     return element.style[styleName];
   }

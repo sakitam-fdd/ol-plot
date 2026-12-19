@@ -1194,7 +1194,7 @@ export function usePlotStudio(mapTarget: Ref<HTMLElement | null>) {
     }
     if (tool.id === 'FreeHandLine' || tool.id === 'FreePolygon') {
       params.drawMethod = 'drag';
-    } else if (tool.supportsDrag && tool.maxPoints === 2 && tool.drawType !== PlotTypes.TEXTAREA) {
+    } else if (tool.supportsDrag && tool.maxPoints === 2) {
       params.drawMethod = 'auto';
     }
     if (tool.behaviors?.length) {

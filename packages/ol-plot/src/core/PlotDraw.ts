@@ -1,10 +1,9 @@
 import { Map, Observable, Feature } from 'ol';
-import Draw, { createBox } from 'ol/interaction/Draw';
-import { Style, Icon, Stroke, Fill } from 'ol/style';
+import { Style, Icon, Stroke, Fill, Circle as CircleStyle } from 'ol/style';
 
 import { Vector as VectorSource } from 'ol/source';
 import { Vector as VectorLayer } from 'ol/layer';
-import { MultiPoint } from 'ol/geom';
+import { MultiPoint, Point as PointGeom } from 'ol/geom';
 import { getUserProjection } from 'ol/proj';
 import { getuuid, bindAll, squaredDistance } from '@/utils/utils';
 import { BASE_LAYERNAME } from '@/constants';
@@ -13,6 +12,7 @@ import type { PlotTypesSource } from '@/utils/PlotTypes';
 import { PlotTypes } from '@/utils/PlotTypes';
 import type { Point } from '@/utils/utils';
 import type { PlotFeatureParams, PlotOptions, PlotBehavior } from '@/types';
+import RectAngle from '@/geometry/Polygon/RectAngle';
 import PlotTextBox from '@/geometry/Text/PlotTextBox';
 import { annotationStyle } from './annotations';
 import type olPlot from '../base';
@@ -28,6 +28,38 @@ type Listener = (
 ) => void;
 
 const DEFAULT_FREEHAND_SIMPLIFY_TOLERANCE_PX = 2.5;
+const DEFAULT_CLICK_TOLERANCE_PX = 6;
+
+const TEXTAREA_SKETCH_STYLE = new Style({
+  fill: new Fill({
+    color: 'rgba(255, 255, 255, 0.7)',
+  }),
+  stroke: new Stroke({
+    color: 'rgba(0, 0, 0, 0.15)',
+    width: 2,
+  }),
+  image: new Icon({
+    anchor: [1, 1],
+    anchorXUnits: 'fraction',
+    anchorYUnits: 'fraction',
+    opacity: 0.75,
+    // eslint-disable-next-line max-len
+    src: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAABgklEQVQ4T41T0W3CQAy1lfwRqR0h/CE5UhkBJmiZADpB0wlKJwA2aDegE5QR+Igl/noj9OPuLydXPuXQEYUKS5FyPvvd87ONRDRFxEdr7c4Y8ws3WFmW90VRvIjIF1ZVtQaANxH59N6v8zwvRaQEgCMATDu88I+Ipm1bk2XZHhEfAOAdFW00Gh2YOQafOeidHoaYEdGHc65GDZhMJuXpdDJ99hqkPmZe9e9iTgCoqmrWNM0hDerq/FGftXbcZxFzAgARrZg5vBaNiGpE3OhZRF6Zedu7DzkRYMrMKlQKYBBRQVVgw8zj3n3IGWSg9ESkds6tiqJQbe4AYJ6WGVkPAqh4+romdP9LbXMqZh/gXIKqm+d5EK9vbduOY7d0AAdL6AYLmqbRAQtGRMc4ONF/wSC2RF/PsuwbABapqLEjKqb3fq4sLtoYh6Lbiydr7TbtuwYDgH5qB9XmPEjdKG+Y+Xmo7ms+Lcs5N0uX6ei9X9y4TGtEXIZlukb7PzbdmNcisv8DtQILak2vZsYAAAAASUVORK5CYII=',
+  }),
+});
+
+const VERTEX_CURSOR_STYLE = new Style({
+  image: new CircleStyle({
+    radius: 5,
+    fill: new Fill({
+      color: 'rgba(59, 130, 246, 0.78)',
+    }),
+    stroke: new Stroke({
+      color: '#ffffff',
+      width: 1.5,
+    }),
+  }),
+});
 
 function sqSegDist(p: Point, a: Point, b: Point): number {
   let x = a[0];
@@ -118,8 +150,6 @@ class PlotDraw extends Observable {
 
   public plot: PlotTypesSource | null;
 
-  private drawInteraction_: Draw | null;
-
   private readonly leaseOwner = Symbol('PlotDraw');
 
   private readonly lease: MapInteractionLease;
@@ -167,13 +197,6 @@ class PlotDraw extends Observable {
     this.lease = getInteractionLease(this.map);
 
     /**
-     * draw交互工具
-     * @type {null}
-     * @private
-     */
-    this.drawInteraction_ = null;
-
-    /**
      * 创建图层名称
      * @type {string}
      */
@@ -183,6 +206,12 @@ class PlotDraw extends Observable {
       [
         'textAreaDrawStart',
         'textAreaDrawEnd',
+        'handleTextAreaMove',
+        'handleTextAreaFirst',
+        'handleTextAreaClick',
+        'clickPointerDownHandler',
+        'clickPointerDragHandler',
+        'clickPointerUpHandler',
         'mapFirstClickHandler',
         'mapNextClickHandler',
         'mapDoubleClickHandler',
@@ -200,7 +229,15 @@ class PlotDraw extends Observable {
       wrapX: Boolean(this.options.wrapX),
     }) as VectorLayer<any>;
     this.drawLayer.setZIndex(this.options.zIndex || 99);
-    this.sketch = new VectorLayer({ source: new VectorSource({ wrapX: Boolean(this.options.wrapX) }) });
+    this.vertices.setStyle(VERTEX_CURSOR_STYLE);
+    this.sketch = new VectorLayer({
+      className: 'ol-layer ol-plot-sketch',
+      updateWhileInteracting: true,
+      source: new VectorSource({
+        useSpatialIndex: false,
+        wrapX: Boolean(this.options.wrapX),
+      }),
+    });
   }
 
   readonly registry = new ShapeRegistry(() =>
@@ -215,7 +252,11 @@ class PlotDraw extends Observable {
 
   private vertices = new Feature(new MultiPoint([]));
 
+  private textCursor = new Feature(new PointGeom([0, 0]));
+
   private sketch: VectorLayer<any>;
+
+  private sketchMounted = false;
 
   private isExactDraw = false;
 
@@ -224,6 +265,12 @@ class PlotDraw extends Observable {
   private redoPoints: Point[] = [];
 
   private generation = 0;
+
+  private pendingTap?: { pointerId?: number; downPixel: Point; moved: boolean };
+
+  private lastTap?: { time: number; pixel?: Point };
+
+  private lastTextPreviewCoord?: Point;
 
   shouldIgnoreMapEvent(event: { originalEvent?: object }) {
     return this.isDrawing() || (!!event.originalEvent && this.consumed.has(event.originalEvent));
@@ -237,15 +284,48 @@ class PlotDraw extends Observable {
 
   private lastClickPixel?: Point;
 
-  private hideCrosshair = () => {
+  private handlePointerLeave = () => {
     if (this.crosshair) this.crosshair.hidden = true;
+    if (!this.plot && this.plotParams?.showVertices) {
+      this.vertices.getGeometry()?.setCoordinates([]);
+    }
+    if (this.plotType === PlotTypes.TEXTAREA) {
+      const source = this.sketch.getSource();
+      if (source?.hasFeature(this.textCursor)) source.removeFeature(this.textCursor);
+    }
   };
+
+  private isStopClickEnabled(): boolean {
+    return (this.plotParams?.stopClick ?? this.options.stopClick) !== false;
+  }
+
+  private isMousePointer(event: any): boolean {
+    const pointerType = event?.originalEvent?.pointerType;
+    return !pointerType || pointerType === 'mouse';
+  }
+
+  private mountSketchLayer(style?: any) {
+    if (style !== undefined) this.sketch.setStyle(style);
+    this.sketch.setZIndex(this.drawLayer.getZIndex() ?? 99);
+    if (!this.sketchMounted) {
+      this.sketchMounted = true;
+      this.map.addLayer(this.sketch);
+    }
+  }
+
+  private unmountSketchLayer() {
+    this.sketch.getSource()?.clear();
+    if (this.sketchMounted) {
+      this.sketchMounted = false;
+      this.map.removeLayer(this.sketch);
+    }
+  }
 
   private contextMenuHandler = (event: MouseEvent) => {
     if (!this.isDrawing()) return;
     event.preventDefault();
     event.stopPropagation();
-    if (this.plot && this.points.length > 0) this.undo();
+    if ((this.plot || this.plotType === PlotTypes.TEXTAREA) && this.points.length > 0) this.undo();
     else this.cancel();
   };
 
@@ -255,7 +335,7 @@ class PlotDraw extends Observable {
     if (target?.isContentEditable || target?.closest?.('input, textarea, select, button')) return;
     if (event.key === 'Escape') this.cancel();
     else if (event.key === 'Enter' && this.plot) this.finish();
-    else if (event.key === 'Backspace' && this.plot) this.undo();
+    else if (event.key === 'Backspace' && (this.plot || this.plotType === PlotTypes.TEXTAREA)) this.undo();
     else return;
     event.preventDefault();
   };
@@ -283,7 +363,8 @@ class PlotDraw extends Observable {
     const { mode, behaviors } = this.registry.resolve(params);
     this.deactivate();
     this.behaviors = behaviors;
-    const usePointerDrag = params.drawMethod === 'drag' || params.drawMethod === 'auto';
+    const effectiveDrawMethod = type === PlotTypes.TEXTAREA ? (params.drawMethod ?? 'auto') : params.drawMethod;
+    const usePointerDrag = effectiveDrawMethod === 'drag' || effectiveDrawMethod === 'auto';
     this.deactiveMapTools(usePointerDrag);
     this.plotType = type as PlotTypes;
     this.plotParams = { ...params };
@@ -292,18 +373,21 @@ class PlotDraw extends Observable {
     this.keyTarget = target || this.mapViewport;
     this.keyTarget?.addEventListener?.('keydown', this.keyHandler);
     this.mapViewport?.addEventListener?.('contextmenu', this.contextMenuHandler);
-    if (params.showAnchor) this.mapViewport?.addEventListener?.('pointerleave', this.hideCrosshair);
+    if (params.showAnchor || params.showVertices || type === PlotTypes.TEXTAREA) {
+      this.mapViewport?.addEventListener?.('pointerleave', this.handlePointerLeave);
+    }
     if (type === PlotTypes.TEXTAREA) {
-      this.activeInteraction();
+      this.activeInteraction(effectiveDrawMethod);
     } else if (mode) {
       const generation = this.generation;
       try {
         const release = mode({
           map: this.map,
-          add: (coordinate) => {
+          add: (coordinate, originalEvent) => {
             if (generation === this.generation) {
-              if (this.plot) this.mapNextClickHandler({ coordinate });
-              else this.mapFirstClickHandler({ coordinate });
+              const evt = originalEvent ? { coordinate, originalEvent } : { coordinate };
+              if (this.plot) this.mapNextClickHandler(evt);
+              else this.mapFirstClickHandler(evt);
             }
           },
           preview: (coordinate) => {
@@ -341,10 +425,16 @@ class PlotDraw extends Observable {
     } else {
       this.map.on('click', this.mapFirstClickHandler);
       this.map.on('pointermove', this.mapMouseMoveHandler);
+      if (this.isStopClickEnabled()) {
+        this.map.on('pointerdown', this.clickPointerDownHandler);
+        this.map.on('pointerdrag', this.clickPointerDragHandler);
+        this.map.on('pointerup', this.clickPointerUpHandler);
+      }
     }
   }
 
   private supportsDragDraw(type: string): boolean {
+    if (type === PlotTypes.TEXTAREA) return true;
     const def = this.registry.get(type);
     if (def) return def.maxPoints === 2;
     if (
@@ -401,34 +491,115 @@ class PlotDraw extends Observable {
   }
 
   /**
-   * 激活交互工具
+   * 激活交互工具（TextArea 统一接入 dragMode / click 绘制链路，不再依赖 ol/interaction/Draw）
    */
-  activeInteraction() {
-    this.drawInteraction_ = new Draw({
-      style: new Style({
-        fill: new Fill({
-          color: 'rgba(255, 255, 255, 0.7)',
-        }),
-        stroke: new Stroke({
-          color: 'rgba(0, 0, 0, 0.15)',
-          width: 2,
-        }),
-        image: new Icon({
-          anchor: [1, 1],
-          anchorXUnits: 'fraction',
-          anchorYUnits: 'fraction',
-          opacity: 0.75,
-          // eslint-disable-next-line max-len
-          src: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAABgklEQVQ4T41T0W3CQAy1lfwRqR0h/CE5UhkBJmiZADpB0wlKJwA2aDegE5QR+Igl/noj9OPuLydXPuXQEYUKS5FyPvvd87ONRDRFxEdr7c4Y8ws3WFmW90VRvIjIF1ZVtQaANxH59N6v8zwvRaQEgCMATDu88I+Ipm1bk2XZHhEfAOAdFW00Gh2YOQafOeidHoaYEdGHc65GDZhMJuXpdDJ99hqkPmZe9e9iTgCoqmrWNM0hDerq/FGftXbcZxFzAgARrZg5vBaNiGpE3OhZRF6Zedu7DzkRYMrMKlQKYBBRQVVgw8zj3n3IGWSg9ESkds6tiqJQbe4AYJ6WGVkPAqh4+romdP9LbXMqZh/gXIKqm+d5EK9vbduOY7d0AAdL6AYLmqbRAQtGRMc4ONF/wSC2RF/PsuwbABapqLEjKqb3fq4sLtoYh6Lbiydr7TbtuwYDgH5qB9XmPEjdKG+Y+Xmo7ms+Lcs5N0uX6ei9X9y4TGtEXIZlukb7PzbdmNcisv8DtQILak2vZsYAAAAASUVORK5CYII=',
-        }),
-      }),
-      stopClick: true,
-      type: 'Circle',
-      geometryFunction: createBox(),
+  activeInteraction(drawMethod: 'click' | 'drag' | 'auto' = 'auto') {
+    this.map.on('pointermove', this.handleTextAreaMove);
+    if (drawMethod === 'drag' || drawMethod === 'auto') {
+      this.releaseDrag = dragMode(
+        this.map,
+        this.handleTextAreaFirst,
+        this.handleTextAreaMove,
+        (event) => this.handleTextAreaSecond(event, drawMethod === 'drag' || event?.type === 'pointerup'),
+        () => this.cancel(),
+        drawMethod === 'auto',
+      );
+    } else {
+      this.map.on('click', this.handleTextAreaClick);
+      if (this.isStopClickEnabled()) {
+        this.map.on('pointerdown', this.clickPointerDownHandler);
+        this.map.on('pointerdrag', this.clickPointerDragHandler);
+        this.map.on('pointerup', this.clickPointerUpHandler);
+      }
+    }
+  }
+
+  private handleTextAreaMove(event: any) {
+    this.updateCrosshair(event);
+    if (!event?.coordinate?.every?.(Number.isFinite)) return;
+    const coordinate = this.resolvePoint(event);
+    if (!coordinate.every(Number.isFinite)) return;
+    if (this.isMousePointer(event)) {
+      this.mountSketchLayer(TEXTAREA_SKETCH_STYLE);
+      this.textCursor.getGeometry()?.setCoordinates(coordinate);
+      const source = this.sketch.getSource();
+      if (source && !source.hasFeature(this.textCursor)) {
+        source.addFeature(this.textCursor);
+      }
+    }
+    if (this.points.length === 1 && this.feature) {
+      const prev = this.lastTextPreviewCoord;
+      if (prev && prev[0] === coordinate[0] && prev[1] === coordinate[1]) return;
+      this.lastTextPreviewCoord = [coordinate[0], coordinate[1]];
+      const geom = this.feature.getGeometry() as RectAngle | undefined;
+      geom?.setPoints([this.points[0], coordinate]);
+      this.mountSketchLayer(TEXTAREA_SKETCH_STYLE);
+      const source = this.sketch.getSource();
+      if (source && !source.hasFeature(this.feature)) {
+        source.addFeature(this.feature);
+      }
+      this.dispatchEvent(new PlotEvent('drawChange', { feature: this.feature, plotType: PlotTypes.TEXTAREA }));
+    }
+  }
+
+  private handleTextAreaFirst(event: any) {
+    if (this.points.length > 0) {
+      this.handleTextAreaSecond(event, false);
+      return;
+    }
+    if (event?.originalEvent) this.consumed.add(event.originalEvent);
+    if (!event?.coordinate?.every?.(Number.isFinite)) return;
+    const first = this.resolvePoint(event);
+    if (!first.every(Number.isFinite)) return;
+    this.redoPoints = [];
+    this.points = [first];
+    this.lastTextPreviewCoord = [first[0], first[1]];
+    const previewGeom = new RectAngle([], [first, first], { isFill: true });
+    const previewFeature = new Feature(previewGeom);
+    this.feature = previewFeature;
+    this.mountSketchLayer(TEXTAREA_SKETCH_STYLE);
+    const source = this.sketch.getSource();
+    if (source && !source.hasFeature(previewFeature)) {
+      source.addFeature(previewFeature);
+    }
+    this.textAreaDrawStart(event);
+  }
+
+  private handleTextAreaSecond(event: any, fromDrag: boolean) {
+    if (event?.originalEvent) this.consumed.add(event.originalEvent);
+    if (this.points.length < 1 || !this.feature || !event?.coordinate?.every?.(Number.isFinite)) {
+      if (fromDrag) this.cancel();
+      return;
+    }
+    const second = this.resolvePoint(event);
+    if (!second.every(Number.isFinite)) {
+      if (fromDrag) this.cancel();
+      return;
+    }
+    if (fromDrag && this.isWithinPointTolerance(second, this.points[0])) {
+      this.cancel();
+      return;
+    }
+    const geom = this.feature.getGeometry() as RectAngle | undefined;
+    geom?.setPoints([this.points[0], second]);
+    const originalEvent = event?.originalEvent ?? event;
+    this.textAreaDrawEnd({
+      feature: this.feature,
+      originalEvent,
+      fromStopClick: Boolean(event?.fromStopClick || this.releaseDrag),
     });
-    this.map.addInteraction(this.drawInteraction_);
-    this.drawInteraction_.on('drawstart', this.textAreaDrawStart);
-    this.drawInteraction_.on('drawend', this.textAreaDrawEnd);
+  }
+
+  private handleTextAreaClick(event: any) {
+    if (this.points.length === 0) {
+      this.handleTextAreaFirst(event);
+    } else {
+      if (event?.coordinate?.every?.(Number.isFinite)) {
+        const second = this.resolvePoint(event);
+        if (this.isWithinPointTolerance(second, this.points[0])) return;
+      }
+      this.handleTextAreaSecond(event, false);
+    }
   }
 
   textAreaDrawStart(event) {
@@ -453,9 +624,13 @@ class PlotDraw extends Observable {
     if (event && event.feature) {
       const extent = event.feature.getGeometry().getExtent();
       const _center: Point = [(extent[0] + extent[2]) / 2, (extent[1] + extent[3]) / 2];
-      const topLeft = this.map.getPixelFromCoordinate([extent[0], extent[1]]);
-      const bottomRight = this.map.getPixelFromCoordinate([extent[2], extent[3]]);
-      const [_width, _height] = [Math.abs(topLeft[0] - bottomRight[0]), Math.abs(topLeft[1] - bottomRight[1])];
+      const topLeft = this.map.getPixelFromCoordinate?.([extent[0], extent[1]]);
+      const bottomRight = this.map.getPixelFromCoordinate?.([extent[2], extent[3]]);
+      const hasPixels = Array.isArray(topLeft) && Array.isArray(bottomRight);
+      const rawWidth = hasPixels ? Math.abs(topLeft[0] - bottomRight[0]) : 0;
+      const rawHeight = hasPixels ? Math.abs(topLeft[1] - bottomRight[1]) : 0;
+      const _width = Math.max(40, Number.isFinite(rawWidth) ? rawWidth : 0);
+      const _height = Math.max(24, Number.isFinite(rawHeight) ? rawHeight : 0);
       _plotText = new PlotTextBox(
         {
           id: getuuid(),
@@ -480,7 +655,7 @@ class PlotDraw extends Observable {
       console.info('未获取到要素！');
     }
 
-    if (event?.originalEvent) this.watchCompletion();
+    if (event?.originalEvent && !event?.fromStopClick) this.watchCompletion();
     this.deactivate();
     const generation = this.generation;
     this.dispatchEvent(
@@ -546,6 +721,9 @@ class PlotDraw extends Observable {
   private resetDrawingState(deferMapToolsRestore: boolean) {
     this.compoundTarget = undefined;
     this.isExactDraw = false;
+    this.pendingTap = undefined;
+    this.lastTap = undefined;
+    this.lastTextPreviewCoord = undefined;
     this.snapMarker?.remove();
     this.snapMarker = undefined;
     this.crosshair?.remove();
@@ -560,19 +738,10 @@ class PlotDraw extends Observable {
     this.keyTarget?.removeEventListener?.('keydown', this.keyHandler);
     this.keyTarget = undefined;
     this.mapViewport?.removeEventListener?.('contextmenu', this.contextMenuHandler);
-    this.mapViewport?.removeEventListener?.('pointerleave', this.hideCrosshair);
+    this.mapViewport?.removeEventListener?.('pointerleave', this.handlePointerLeave);
     this.redoPoints = [];
-    if (this.sketch.getSource()?.getFeatures().length) {
-      this.sketch.getSource()?.clear();
-      this.map.removeLayer(this.sketch);
-    }
+    this.unmountSketchLayer();
     this.removeEventHandlers();
-    if (this.drawInteraction_) {
-      this.drawInteraction_.un('drawstart', this.textAreaDrawStart);
-      this.drawInteraction_.un('drawend', this.textAreaDrawEnd);
-      this.map.removeInteraction(this.drawInteraction_);
-      this.drawInteraction_ = null;
-    }
     this.points = [];
     this.plot = null;
     this.feature = null;
@@ -601,7 +770,7 @@ class PlotDraw extends Observable {
 
   /** Whether the active draft has at least one confirmed point that can be undone. */
   public canUndo(): boolean {
-    return Boolean(this.plot && this.points.length > 0);
+    return Boolean((this.plot || this.plotType === PlotTypes.TEXTAREA) && this.points.length > 0);
   }
 
   /** Whether the active drawing session has undone points that can be redone. */
@@ -618,9 +787,24 @@ class PlotDraw extends Observable {
     const { snap, angleStep } = this.plotParams;
     const options = snap && { sources: [this.drawLayer.getSource()], ...snap };
     let kind = '';
-    const resolved = resolveCoordinate(this.map, event.coordinate, this.points, options, angleStep, (label) => {
-      kind = label;
-    });
+    const avoidAxisCollapse =
+      this.points.length === 1 &&
+      (this.plotType === PlotTypes.RECTANGLE ||
+        this.plotType === PlotTypes.ELLIPSE ||
+        this.plotType === PlotTypes.TEXTAREA ||
+        (this.plotType as string) === 'RoundedRectangle');
+    const resolved = resolveCoordinate(
+      this.map,
+      event.coordinate,
+      this.points,
+      options,
+      angleStep,
+      (label) => {
+        kind = label;
+      },
+      undefined,
+      avoidAxisCollapse,
+    );
     if (kind) {
       const viewport = this.map.getViewport?.();
       if (!viewport) return this.behaviors.reduce((p, behavior) => behavior(p, this.points), resolved);
@@ -660,6 +844,111 @@ class PlotDraw extends Observable {
     }
   }
 
+  private clickPointerDownHandler(event: any) {
+    const activeCount = Array.isArray(event?.activePointers) ? event.activePointers.length : 1;
+    if (activeCount > 1) {
+      this.pendingTap = undefined;
+      this.lastTap = undefined;
+      return;
+    }
+    const orig = event?.originalEvent;
+    if ((orig?.button !== undefined && orig.button !== 0) || orig?.isPrimary === false) {
+      this.pendingTap = undefined;
+      this.lastTap = undefined;
+      return;
+    }
+    const px =
+      Array.isArray(event?.pixel) && event.pixel.length >= 2
+        ? ([event.pixel[0], event.pixel[1]] as Point)
+        : event?.coordinate?.every?.(Number.isFinite)
+          ? (this.map.getPixelFromCoordinate?.(event.coordinate) as Point | undefined)
+          : undefined;
+    if (!px || px.length < 2) {
+      this.pendingTap = undefined;
+      return;
+    }
+    this.pendingTap = {
+      pointerId: orig?.pointerId,
+      downPixel: [px[0], px[1]],
+      moved: false,
+    };
+  }
+
+  private clickPointerDragHandler(event: any) {
+    const tap = this.pendingTap;
+    if (!tap) return;
+    const orig = event?.originalEvent;
+    if (tap.pointerId !== undefined && orig?.pointerId !== undefined && orig.pointerId !== tap.pointerId) return;
+    const px =
+      Array.isArray(event?.pixel) && event.pixel.length >= 2
+        ? ([event.pixel[0], event.pixel[1]] as Point)
+        : event?.coordinate?.every?.(Number.isFinite)
+          ? (this.map.getPixelFromCoordinate?.(event.coordinate) as Point | undefined)
+          : undefined;
+    if (px && squaredDistance(px, tap.downPixel) > DEFAULT_CLICK_TOLERANCE_PX * DEFAULT_CLICK_TOLERANCE_PX) {
+      tap.moved = true;
+      this.lastTap = undefined;
+    }
+  }
+
+  private clickPointerUpHandler(event: any) {
+    const tap = this.pendingTap;
+    if (!tap) return;
+    const orig = event?.originalEvent;
+    if (tap.pointerId !== undefined && orig?.pointerId !== undefined && orig.pointerId !== tap.pointerId) return;
+    this.pendingTap = undefined;
+    if (orig?.type === 'pointercancel' || tap.moved) {
+      this.lastTap = undefined;
+      return;
+    }
+    const px =
+      Array.isArray(event?.pixel) && event.pixel.length >= 2
+        ? ([event.pixel[0], event.pixel[1]] as Point)
+        : event?.coordinate?.every?.(Number.isFinite)
+          ? (this.map.getPixelFromCoordinate?.(event.coordinate) as Point | undefined)
+          : undefined;
+    if (px && squaredDistance(px, tap.downPixel) > DEFAULT_CLICK_TOLERANCE_PX * DEFAULT_CLICK_TOLERANCE_PX) {
+      this.lastTap = undefined;
+      return;
+    }
+    if (!event?.coordinate?.every?.(Number.isFinite)) return;
+    event.preventDefault?.();
+
+    const clickEvt = {
+      type: 'click',
+      coordinate: event.coordinate,
+      pixel: px ?? event.pixel,
+      originalEvent: orig,
+      fromStopClick: true,
+    };
+
+    if (this.plotType === PlotTypes.TEXTAREA) {
+      this.handleTextAreaClick(clickEvt);
+      return;
+    }
+
+    const now = Date.now();
+    const tapPixel = px ?? (Array.isArray(event.pixel) ? ([event.pixel[0], event.pixel[1]] as Point) : undefined);
+    const withinTime = this.lastTap !== undefined && now - this.lastTap.time <= 250;
+    const withinDist = !tapPixel || !this.lastTap?.pixel || squaredDistance(tapPixel, this.lastTap.pixel) <= 144;
+    const wasPaired = withinTime && withinDist;
+    this.lastTap = wasPaired ? undefined : { time: now, pixel: tapPixel };
+    const gen = this.generation;
+
+    if (this.plot) this.mapNextClickHandler(clickEvt);
+    else this.mapFirstClickHandler(clickEvt);
+
+    if (wasPaired && this.generation === gen && this.isDrawing() && this.plot && !this.plot.freehand) {
+      this.mapDoubleClickHandler({
+        type: 'dblclick',
+        coordinate: event.coordinate,
+        pixel: px ?? event.pixel,
+        originalEvent: orig,
+        fromStopClick: true,
+      });
+    }
+  }
+
   private mapFirstClickHandler(event) {
     if (event.originalEvent) this.consumed.add(event.originalEvent);
     if (!event.coordinate.every(Number.isFinite)) return;
@@ -689,6 +978,7 @@ class PlotDraw extends Observable {
         'snap',
         'angleStep',
         'drawMethod',
+        'stopClick',
         'simplifyTolerancePx',
         'showVertices',
         'showAnchor',
@@ -697,9 +987,16 @@ class PlotDraw extends Observable {
       ].forEach((key) => {
         delete properties[key];
       });
+      let initialShapeParams = this.plotParams?.params;
+      if (this.plotType === PlotTypes.RECTANGLE && this.plotParams?.isFill !== undefined) {
+        if (initialShapeParams?.isFill === undefined) {
+          initialShapeParams = { ...(initialShapeParams || {}), isFill: this.plotParams.isFill };
+        }
+        delete properties.isFill;
+      }
       delete properties.params;
       feature.setProperties(properties);
-      const mergedParams = syncFeatureShapeParams(feature, this.plot, this.plotParams?.params);
+      const mergedParams = syncFeatureShapeParams(feature, this.plot, initialShapeParams);
       if (this.plotParams.annotation) feature.setStyle(annotationStyle(this.plotParams.annotation));
       else if (this.plotParams.style) feature.setStyle(this.plotParams.style);
       else {
@@ -720,14 +1017,17 @@ class PlotDraw extends Observable {
         if (!this.finish(event) && generation === this.generation) this.undo();
         return;
       }
-      this.sketch.setStyle(this.drawLayer.getStyleFunction());
-      this.sketch.setZIndex(this.drawLayer.getZIndex() ?? 99);
-      this.sketch.getSource()?.addFeature(feature);
+      this.mountSketchLayer(this.drawLayer.getStyleFunction());
+      const sketchSource = this.sketch.getSource();
+      if (sketchSource && !sketchSource.hasFeature(feature)) {
+        sketchSource.addFeature(feature);
+      }
       if (this.plotParams.showVertices) {
         this.vertices.getGeometry()?.setCoordinates(this.points);
-        this.sketch.getSource()?.addFeature(this.vertices);
+        if (sketchSource && !sketchSource.hasFeature(this.vertices)) {
+          sketchSource.addFeature(this.vertices);
+        }
       }
-      this.map.addLayer(this.sketch);
       if (this.releaseDrag || this.plotParams.mode) return;
       this.map.on('click', this.mapNextClickHandler);
       if (!this.plot.freehand) this.map.on('dblclick', this.mapDoubleClickHandler);
@@ -779,7 +1079,7 @@ class PlotDraw extends Observable {
   }
 
   undo() {
-    if (!this.plot || !this.points.length) return false;
+    if ((!this.plot && this.plotType !== PlotTypes.TEXTAREA) || !this.points.length) return false;
     const removed = this.points.pop();
     if (!this.points.length) {
       const redo = this.redoPoints;
@@ -787,7 +1087,7 @@ class PlotDraw extends Observable {
       this.activate(this.plotType as PlotTypes, this.plotParams);
       this.compoundTarget = compound;
       this.redoPoints = redo;
-    } else {
+    } else if (this.plot) {
       this.plot.setCoordinates([]);
       if (this.plotParams.showVertices) this.vertices.getGeometry()?.setCoordinates(this.points);
       this.plot.setPoints(this.points.slice());
@@ -802,8 +1102,13 @@ class PlotDraw extends Observable {
     const coordinate = this.redoPoints.pop();
     const remaining = this.redoPoints.slice();
     const generation = this.generation;
-    if (this.plot) this.mapNextClickHandler({ coordinate });
-    else this.mapFirstClickHandler({ coordinate });
+    if (this.plotType === PlotTypes.TEXTAREA) {
+      this.handleTextAreaClick({ coordinate });
+    } else if (this.plot) {
+      this.mapNextClickHandler({ coordinate });
+    } else {
+      this.mapFirstClickHandler({ coordinate });
+    }
     if (generation === this.generation) {
       this.redoPoints = remaining;
       this.dispatchEvent(new PlotEvent('drawChange', { feature: this.feature, plotType: this.plotType || '' }));
@@ -929,8 +1234,9 @@ class PlotDraw extends Observable {
           updated.geometry.set('shapeVersion', targetDef.version);
         }
         plot.finishDrawing();
-        if ((event?.type === 'click' || event?.type === 'pointerup') && event.originalEvent) this.watchCompletion();
-        this.resetDrawingState(event?.type === 'dblclick');
+        if ((event?.type === 'click' || event?.type === 'pointerup') && event.originalEvent && !event.fromStopClick)
+          this.watchCompletion();
+        this.resetDrawingState(event?.type === 'dblclick' && !event?.fromStopClick);
         const completed = this.generation;
         this.ctx?.store?.begin(targetFeature);
         targetFeature.setGeometry(updated.geometry);
@@ -955,8 +1261,9 @@ class PlotDraw extends Observable {
         syncFeatureShapeParams(feature, wrapped);
       }
       plot.finishDrawing();
-      if ((event?.type === 'click' || event?.type === 'pointerup') && event.originalEvent) this.watchCompletion();
-      this.resetDrawingState(event?.type === 'dblclick');
+      if ((event?.type === 'click' || event?.type === 'pointerup') && event.originalEvent && !event.fromStopClick)
+        this.watchCompletion();
+      this.resetDrawingState(event?.type === 'dblclick' && !event?.fromStopClick);
       const completed = this.generation;
       if (!this.options.isClear) this.drawLayer.getSource()?.addFeature(feature);
       this.dispatchEvent(new PlotEvent('drawEnd', { originalEvent: event, feature, plotType }));
@@ -988,7 +1295,18 @@ class PlotDraw extends Observable {
     this.updateCrosshair(event);
     if (!event.coordinate?.every(Number.isFinite)) return;
     const coordinate = this.resolvePoint(event);
-    if (!this.plot || !coordinate.every(Number.isFinite)) return;
+    if (!coordinate.every(Number.isFinite)) return;
+    if (!this.plot) {
+      if (this.plotParams?.showVertices && this.isMousePointer(event)) {
+        this.mountSketchLayer(this.drawLayer.getStyleFunction());
+        this.vertices.getGeometry()?.setCoordinates([coordinate]);
+        const sketchSource = this.sketch.getSource();
+        if (sketchSource && !sketchSource.hasFeature(this.vertices)) {
+          sketchSource.addFeature(this.vertices);
+        }
+      }
+      return;
+    }
     if (this.plotParams.showVertices) this.vertices.getGeometry()?.setCoordinates([...this.points, coordinate]);
     if (this.isWithinPointTolerance(coordinate, this.points[this.points.length - 1])) {
       return false;
@@ -1009,8 +1327,13 @@ class PlotDraw extends Observable {
   private removeEventHandlers() {
     this.map.un('click', this.mapFirstClickHandler);
     this.map.un('click', this.mapNextClickHandler);
+    this.map.un('click', this.handleTextAreaClick);
     this.map.un('pointermove', this.mapMouseMoveHandler);
+    this.map.un('pointermove', this.handleTextAreaMove);
     this.map.un('dblclick', this.mapDoubleClickHandler);
+    this.map.un('pointerdown', this.clickPointerDownHandler);
+    this.map.un('pointerdrag', this.clickPointerDragHandler);
+    this.map.un('pointerup', this.clickPointerUpHandler);
   }
 
   /**

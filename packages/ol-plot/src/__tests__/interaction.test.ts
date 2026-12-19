@@ -3,8 +3,11 @@ import Collection from 'ol/Collection';
 import { Style } from 'ol/style';
 import Feature from 'ol/Feature';
 import Map from 'ol/Map';
+import MapBrowserEventHandler from 'ol/MapBrowserEventHandler';
+import Observable from 'ol/Observable';
 import DoubleClickZoom from 'ol/interaction/DoubleClickZoom';
 import DragPan from 'ol/interaction/DragPan';
+import Plot from '../base';
 import PlotDraw from '../core/PlotDraw';
 import PlotEdit from '../core/PlotEdit';
 import { PlotStore } from '../core/PlotStore';
@@ -742,5 +745,643 @@ describe('drawing UX enhancements', () => {
     expect(draw.isDrawing()).toBe(false);
     expect(dragPan.getActive()).toBe(true);
     expect(draw.drawLayer.getSource()!.getFeatures()).toHaveLength(2);
+  });
+});
+
+function createPointerMapHarness(options: { dragPanActive?: boolean; doubleClickZoomActive?: boolean } = {}) {
+  const createEventHub = () => {
+    const map = new globalThis.Map<string, Set<(e: any) => void>>();
+    return {
+      listeners: map,
+      addEventListener: vi.fn((type: string, fn: any) => {
+        if (!map.has(type)) map.set(type, new Set());
+        map.get(type)!.add(fn);
+      }),
+      removeEventListener: vi.fn((type: string, fn: any) => {
+        map.get(type)?.delete(fn);
+      }),
+      dispatch(type: string, event: any) {
+        Array.from(map.get(type) ?? []).forEach((fn) => fn(event));
+      },
+    };
+  };
+
+  const docHub = createEventHub();
+  const winHub = createEventHub();
+  const viewportHub = createEventHub();
+  const targetElement = { style: { cursor: 'grab' }, addEventListener: vi.fn(), removeEventListener: vi.fn() };
+  const overlayContainer = {
+    appendChild: vi.fn(),
+    insertBefore: vi.fn(),
+    removeChild: vi.fn(),
+    firstChild: null,
+    childNodes: [],
+  };
+
+  const stubDoc: any = {
+    addEventListener: docHub.addEventListener,
+    removeEventListener: docHub.removeEventListener,
+    getElementById: vi.fn(() => null),
+    createElement: vi.fn(() => {
+      const el: any = {
+        className: '',
+        hidden: false,
+        textContent: '',
+        style: { setProperty: vi.fn() },
+        children: [],
+        classList: { add: vi.fn(), remove: vi.fn(), contains: vi.fn(() => false) },
+        setAttribute: vi.fn(),
+        appendChild: vi.fn((child: any) => {
+          el.children.push(child);
+          el.firstElementChild = el.children[0];
+          el.lastElementChild = el.children[el.children.length - 1];
+          return child;
+        }),
+        append: vi.fn((...nodes: any[]) => {
+          el.children.push(...nodes);
+          el.firstElementChild = el.children[0];
+          el.lastElementChild = el.children[el.children.length - 1];
+        }),
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+        remove: vi.fn(),
+        dataset: {},
+      };
+      return el;
+    }),
+  };
+
+  const viewport: any = {
+    addEventListener: viewportHub.addEventListener,
+    removeEventListener: viewportHub.removeEventListener,
+    getRootNode: () => stubDoc,
+    appendChild: vi.fn((el: any) => el),
+  };
+
+  class PointerEventStub {
+    type: string;
+
+    clientX: number;
+
+    clientY: number;
+
+    button: number;
+
+    pointerId: number;
+
+    pointerType: string;
+
+    isPrimary: boolean;
+
+    target: any;
+
+    defaultPrevented = false;
+
+    constructor(type: string, init: Record<string, any> = {}) {
+      this.type = type;
+      this.clientX = init.clientX ?? 0;
+      this.clientY = init.clientY ?? 0;
+      this.button = init.button ?? 0;
+      this.pointerId = init.pointerId ?? 1;
+      this.pointerType = init.pointerType ?? 'mouse';
+      this.isPrimary = init.isPrimary ?? true;
+      this.target = init.target ?? viewport;
+    }
+
+    preventDefault() {
+      this.defaultPrevented = true;
+    }
+  }
+
+  vi.stubGlobal('document', stubDoc);
+  vi.stubGlobal('window', {
+    setTimeout: globalThis.setTimeout.bind(globalThis),
+    clearTimeout: globalThis.clearTimeout.bind(globalThis),
+    addEventListener: winHub.addEventListener,
+    removeEventListener: winHub.removeEventListener,
+  });
+  vi.stubGlobal('PointerEvent', PointerEventStub);
+
+  const dragPan = new DragPan();
+  dragPan.setActive(options.dragPanActive ?? true);
+  const doubleClickZoom = new DoubleClickZoom();
+  doubleClickZoom.setActive(options.doubleClickZoomActive ?? true);
+  const interactions = new Collection<any>([doubleClickZoom, dragPan]);
+  const layers = new Collection<any>();
+  const overlays = new Collection<any>();
+
+  const observable = new Observable();
+  Object.setPrototypeOf(observable, Map.prototype);
+  const map = Object.assign(observable, {
+    addInteraction: vi.fn((i) => interactions.push(i)),
+    removeInteraction: vi.fn((i) => interactions.remove(i)),
+    getInteractions: vi.fn(() => interactions),
+    addLayer: vi.fn((l) => layers.push(l)),
+    removeLayer: vi.fn((l) => layers.remove(l)),
+    getLayers: vi.fn(() => layers),
+    addOverlay: vi.fn((o) => overlays.push(o)),
+    removeOverlay: vi.fn((o) => overlays.remove(o)),
+    getOverlays: vi.fn(() => overlays),
+    getOverlayById: vi.fn(() => undefined),
+    getOverlayContainer: vi.fn(() => overlayContainer),
+    getOverlayContainerStopEvent: vi.fn(() => overlayContainer),
+    getViewport: vi.fn(() => viewport),
+    getOwnerDocument: vi.fn(() => stubDoc),
+    getTargetElement: vi.fn(() => targetElement),
+    getEventPixel: (evt: any) => [evt.clientX, evt.clientY],
+    getCoordinateFromPixel: (px: number[]) => [px[0], px[1]],
+    getCoordinateFromPixelInternal: (px: number[]) => [px[0], px[1]],
+    getPixelFromCoordinate: (pt: number[]) => [pt[0], pt[1]],
+    getView: () => ({ getResolution: () => 1, getProjection: () => undefined }),
+    forEachFeatureAtPixel: vi.fn(),
+    render: vi.fn(),
+  }) as unknown as Map;
+
+  const handler = new MapBrowserEventHandler(map, 1);
+  const eventTypes = ['pointerdown', 'pointermove', 'pointerdrag', 'pointerup', 'click', 'singleclick', 'dblclick'];
+  eventTypes.forEach((type) => {
+    handler.addEventListener(type, (evt: any) => {
+      map.dispatchEvent(evt);
+    });
+  });
+
+  cleanups.push(() => {
+    handler.dispose();
+  });
+
+  const makePointer = (
+    type: string,
+    x: number,
+    y: number,
+    extra: Partial<{ button: number; pointerId: number; pointerType: string; isPrimary: boolean }> = {},
+  ) =>
+    new PointerEventStub(type, {
+      clientX: x,
+      clientY: y,
+      button: extra.button ?? 0,
+      pointerId: extra.pointerId ?? 1,
+      pointerType: extra.pointerType ?? 'mouse',
+      isPrimary: extra.isPrimary ?? true,
+      target: viewport,
+    });
+
+  const pointerDown = (x: number, y: number, extra?: any) => {
+    const evt = makePointer('pointerdown', x, y, extra);
+    viewportHub.dispatch('pointerdown', evt);
+    return evt;
+  };
+  const pointerMove = (x: number, y: number, extra?: any) => {
+    const evt = makePointer('pointermove', x, y, extra);
+    viewportHub.dispatch('pointermove', evt);
+    docHub.dispatch('pointermove', evt);
+    return evt;
+  };
+  const pointerUp = (x: number, y: number, extra?: any) => {
+    const evt = makePointer('pointerup', x, y, extra);
+    docHub.dispatch('pointerup', evt);
+    return evt;
+  };
+  const tap = (x: number, y: number, extra?: any) => {
+    pointerDown(x, y, extra);
+    pointerUp(x, y, extra);
+  };
+
+  return {
+    map,
+    dragPan,
+    doubleClickZoom,
+    interactions,
+    layers,
+    overlays,
+    targetElement,
+    viewportHub,
+    winHub,
+    pointerDown,
+    pointerMove,
+    pointerUp,
+    tap,
+  };
+}
+
+describe('Issue #16 & TextArea unified drawing regression', () => {
+  test('stopClick defaults to true and suppresses host click/singleclick/dblclick for single-point, fixed-point, polyline, and early-dblclick shapes', () => {
+    vi.useFakeTimers();
+    const h = createPointerMapHarness();
+    const clicks: any[] = [];
+    const singleClicks: any[] = [];
+    const dblClicks: any[] = [];
+    h.map.on('click', (e) => clicks.push(e));
+    h.map.on('singleclick', (e) => singleClicks.push(e));
+    h.map.on('dblclick', (e) => dblClicks.push(e));
+
+    const plot = new Plot(h.map);
+    cleanups.push(() => plot.destroy());
+
+    // 1) Point (single click)
+    plot.plotDraw.activate(PlotTypes.POINT);
+    h.tap(10, 10);
+    expect(plot.plotDraw.isDrawing()).toBe(false);
+    vi.advanceTimersByTime(300);
+    expect(clicks).toHaveLength(0);
+    expect(singleClicks).toHaveLength(0);
+    expect(dblClicks).toHaveLength(0);
+
+    // Subsequent normal map click fires both click and singleclick
+    h.tap(120, 120);
+    vi.advanceTimersByTime(300);
+    expect(clicks).toHaveLength(1);
+    expect(singleClicks).toHaveLength(1);
+
+    // 2) Circle (2-point fixed click mode)
+    clicks.length = 0;
+    singleClicks.length = 0;
+    plot.plotDraw.activate(PlotTypes.CIRCLE);
+    h.tap(20, 20);
+    vi.advanceTimersByTime(300);
+    h.tap(60, 20);
+    expect(plot.plotDraw.isDrawing()).toBe(false);
+    vi.advanceTimersByTime(300);
+    expect(clicks).toHaveLength(0);
+    expect(singleClicks).toHaveLength(0);
+
+    // 3) Polyline: fast distant 2nd click does NOT finish, mid-draw drag does NOT add vertex,
+    // and immediate same-spot double-tap finishes without leaking host click/dblclick
+    plot.plotDraw.activate(PlotTypes.POLYLINE);
+    h.tap(0, 0);
+    vi.advanceTimersByTime(80);
+    h.tap(60, 0);
+    expect(plot.plotDraw.isDrawing()).toBe(true);
+    expect(plot.plotDraw.points).toHaveLength(2);
+
+    // Mid-draw pan drag (> 6px) must NOT add a vertex
+    h.pointerDown(60, 0);
+    h.pointerMove(85, 0);
+    h.pointerUp(85, 0);
+    expect(plot.plotDraw.points).toHaveLength(2);
+
+    // Immediate same-spot double-tap finishes
+    vi.advanceTimersByTime(80);
+    h.tap(60, 0);
+    vi.advanceTimersByTime(60);
+    h.tap(60, 0);
+    expect(plot.plotDraw.isDrawing()).toBe(false);
+    expect(h.doubleClickZoom.getActive()).toBe(true);
+    vi.advanceTimersByTime(300);
+    expect(clicks).toHaveLength(0);
+    expect(singleClicks).toHaveLength(0);
+    expect(dblClicks).toHaveLength(0);
+
+    // 4) Early double-tap finish on shapes with fixPointCount/maxPoints > minPoints
+    plot.plotDraw.registry.register({
+      type: 'TestCappedCurve',
+      geometry: 'LineString',
+      minPoints: 3,
+      maxPoints: 4,
+      generate: (pts) => pts,
+    });
+    const earlyCases: Array<{ type: PlotTypes | string; pts: Array<[number, number]> }> = [
+      {
+        type: PlotTypes.DOUBLE_ARROW,
+        pts: [
+          [0, 0],
+          [40, 0],
+          [40, 40],
+        ],
+      },
+      {
+        type: PlotTypes.GATHERING_PLACE,
+        pts: [
+          [0, 0],
+          [40, 20],
+        ],
+      },
+      {
+        type: 'TestCappedCurve',
+        pts: [
+          [0, 0],
+          [20, 20],
+          [40, 0],
+        ],
+      },
+    ];
+    earlyCases.forEach((item) => {
+      plot.plotDraw.activate(item.type);
+      expect(plot.plotDraw.isDrawing()).toBe(true);
+      item.pts.forEach(([x, y]) => {
+        h.tap(x, y);
+        vi.advanceTimersByTime(300);
+      });
+      // Double-tap on last vertex finishes early before fixPointCount/maxPoints
+      const [lx, ly] = item.pts[item.pts.length - 1];
+      h.tap(lx, ly);
+      vi.advanceTimersByTime(60);
+      h.tap(lx, ly);
+      expect(plot.plotDraw.isDrawing()).toBe(false);
+      vi.advanceTimersByTime(300);
+    });
+    expect(clicks).toHaveLength(0);
+    expect(singleClicks).toHaveLength(0);
+    expect(dblClicks).toHaveLength(0);
+  });
+
+  test('stopClick: false preserves OL click/singleclick with shouldIgnoreMapEvent, and synthetic click dispatch still works under default stopClick', () => {
+    vi.useFakeTimers();
+    const h = createPointerMapHarness();
+    const singleClicks: any[] = [];
+    h.map.on('singleclick', (e) => singleClicks.push(e));
+
+    const plot = new Plot(h.map, { stopClick: false });
+    cleanups.push(() => plot.destroy());
+
+    plot.plotDraw.activate(PlotTypes.POINT);
+    h.tap(15, 25);
+    expect(plot.plotDraw.isDrawing()).toBe(false);
+    vi.advanceTimersByTime(300);
+    expect(singleClicks).toHaveLength(1);
+    expect(plot.shouldIgnoreMapEvent(singleClicks[0])).toBe(true);
+
+    h.tap(80, 90);
+    vi.advanceTimersByTime(300);
+    expect(singleClicks).toHaveLength(2);
+    expect(plot.shouldIgnoreMapEvent(singleClicks[1])).toBe(false);
+
+    // Per-call stopClick: false overrides default stopClick: true
+    const plotDefault = new Plot(h.map);
+    cleanups.push(() => plotDefault.destroy());
+    singleClicks.length = 0;
+    plotDefault.plotDraw.activate(PlotTypes.POINT, { stopClick: false });
+    h.tap(30, 30);
+    vi.advanceTimersByTime(300);
+    expect(singleClicks).toHaveLength(1);
+    expect(plotDefault.shouldIgnoreMapEvent(singleClicks[0])).toBe(true);
+
+    // Synthetic map.dispatchEvent({ type: 'click', coordinate }) still finishes under default stopClick: true
+    plotDefault.plotDraw.activate(PlotTypes.POINT);
+    h.map.dispatchEvent({ type: 'click', coordinate: [45, 55], originalEvent: {} } as any);
+    expect(plotDefault.plotDraw.isDrawing()).toBe(false);
+  });
+
+  test('dragMode auto suppresses trailing pointerup click/singleclick on 2nd click finish, cleans up on blur, and supports continuous mode', () => {
+    vi.useFakeTimers();
+    const h = createPointerMapHarness();
+    const clicks: any[] = [];
+    const singleClicks: any[] = [];
+    h.map.on('click', (e) => clicks.push(e));
+    h.map.on('singleclick', (e) => singleClicks.push(e));
+
+    const plot = new Plot(h.map);
+    cleanups.push(() => plot.destroy());
+
+    // Click-move-click Ellipse with drawMethod: 'auto'
+    plot.plotDraw.activate(PlotTypes.ELLIPSE, { drawMethod: 'auto' });
+    expect(h.dragPan.getActive()).toBe(false);
+    h.tap(10, 10);
+    expect(plot.plotDraw.isDrawing()).toBe(true);
+    h.pointerMove(80, 60);
+    h.pointerDown(80, 60);
+    expect(plot.plotDraw.isDrawing()).toBe(false);
+    expect(h.dragPan.getActive()).toBe(true);
+    h.pointerUp(80, 60);
+    vi.advanceTimersByTime(300);
+    expect(clicks).toHaveLength(0);
+    expect(singleClicks).toHaveLength(0);
+
+    // window.blur between 2nd pointerdown and pointerup cleans up guard so next click works normally
+    plot.plotDraw.activate(PlotTypes.RECTANGLE, { drawMethod: 'auto' });
+    h.tap(5, 5);
+    h.pointerMove(40, 40);
+    h.pointerDown(40, 40);
+    expect(plot.plotDraw.isDrawing()).toBe(false);
+    h.winHub.dispatch('blur', {});
+    h.pointerUp(40, 40);
+    vi.advanceTimersByTime(300);
+    clicks.length = 0;
+    singleClicks.length = 0;
+    h.tap(100, 100);
+    vi.advanceTimersByTime(300);
+    expect(clicks).toHaveLength(1);
+    expect(singleClicks).toHaveLength(1);
+
+    // continuous: true with drawMethod: 'auto' draws 2 rectangles cleanly with zero leaked clicks
+    clicks.length = 0;
+    singleClicks.length = 0;
+    plot.plotDraw.activate(PlotTypes.RECTANGLE, { drawMethod: 'auto', continuous: true });
+    h.tap(0, 0);
+    h.pointerMove(20, 20);
+    h.tap(20, 20);
+    expect(plot.plotDraw.isDrawing()).toBe(true);
+    h.tap(30, 30);
+    h.pointerMove(60, 60);
+    h.tap(60, 60);
+    plot.plotDraw.deactivate();
+    vi.advanceTimersByTime(300);
+    expect(clicks).toHaveLength(0);
+    expect(singleClicks).toHaveLength(0);
+    expect(plot.plotDraw.drawLayer.getSource()!.getFeatures()).toHaveLength(4);
+  });
+
+  test('TextArea uses unified dragMode + sketch layer (no ol/interaction/Draw), supports click-move-click, drag, undo, continuous, and guards errors', () => {
+    vi.useFakeTimers();
+    const h = createPointerMapHarness();
+    const clicks: any[] = [];
+    const singleClicks: any[] = [];
+    h.map.on('click', (e) => clicks.push(e));
+    h.map.on('singleclick', (e) => singleClicks.push(e));
+
+    const plot = new Plot(h.map);
+    cleanups.push(() => plot.destroy());
+    const drawEnds: any[] = [];
+    plot.plotDraw.on('drawEnd', (e: any) => drawEnds.push(e));
+
+    const initialInteractions = h.interactions.getLength();
+    plot.plotDraw.activate(PlotTypes.TEXTAREA);
+    // No ol/interaction/Draw added; DragPan & DoubleClickZoom leased; sketch not eagerly mounted
+    expect(h.interactions.getLength()).toBe(initialInteractions);
+    expect(h.dragPan.getActive()).toBe(false);
+    expect(h.doubleClickZoom.getActive()).toBe(false);
+    expect(h.layers.getLength()).toBe(1);
+
+    // Touch move must NOT mount/show pen cursor
+    h.pointerMove(10, 10, { pointerType: 'touch' });
+    expect(h.layers.getLength()).toBe(1);
+
+    // Mouse move mounts sketch with className & pen cursor
+    h.pointerMove(15, 20, { pointerType: 'mouse' });
+    expect(h.layers.getLength()).toBe(2);
+    const sketchLayer = h.layers.item(1);
+    expect(sketchLayer.getClassName()).toBe('ol-layer ol-plot-sketch');
+    expect(sketchLayer.getSource().getFeatures()).toHaveLength(1);
+
+    // pointerleave removes pen cursor
+    h.viewportHub.dispatch('pointerleave', {});
+    expect(sketchLayer.getSource().getFeatures()).toHaveLength(0);
+
+    // Click-move-click with fast slip > 6px on 2nd click still finishes cleanly on 2nd pointerdown
+    h.tap(10, 10);
+    expect(plot.plotDraw.canUndo()).toBe(true);
+    expect(plot.plotDraw.drawLayer.getSource()!.getFeatures()).toHaveLength(0);
+    h.pointerMove(130, 80);
+    expect(plot.plotDraw.drawLayer.getSource()!.getFeatures()).toHaveLength(0);
+
+    // Undo removes 1st point and keeps TextArea active
+    expect(plot.plotDraw.undo()).toBe(true);
+    expect(plot.plotDraw.points).toHaveLength(0);
+    expect(plot.plotDraw.isDrawing()).toBe(true);
+
+    // Now complete click-move-click with pointer slip between 2nd down and up
+    h.tap(10, 10);
+    h.pointerMove(130, 80);
+    h.pointerDown(130, 80);
+    expect(plot.plotDraw.isDrawing()).toBe(false);
+    h.pointerMove(145, 95);
+    h.pointerUp(145, 95);
+    vi.advanceTimersByTime(300);
+
+    expect(drawEnds).toHaveLength(1);
+    expect(drawEnds[0].feature.getWidth()).toBe(120);
+    expect(drawEnds[0].feature.getHeight()).toBe(70);
+    expect(h.dragPan.getActive()).toBe(true);
+    expect(h.doubleClickZoom.getActive()).toBe(true);
+    expect(h.layers.getLength()).toBe(1);
+    expect(clicks).toHaveLength(0);
+    expect(singleClicks).toHaveLength(0);
+
+    // Direct drag-draw enforces min 40x24 box size
+    plot.plotDraw.activate(PlotTypes.TEXTAREA);
+    h.pointerDown(20, 20);
+    h.pointerMove(30, 28);
+    h.pointerUp(30, 28);
+    vi.advanceTimersByTime(300);
+    expect(drawEnds).toHaveLength(2);
+    expect(drawEnds[1].feature.getWidth()).toBe(40);
+    expect(drawEnds[1].feature.getHeight()).toBe(24);
+    expect(clicks).toHaveLength(0);
+    expect(singleClicks).toHaveLength(0);
+
+    // Explicit click mode + continuous: true
+    plot.plotDraw.activate(PlotTypes.TEXTAREA, { drawMethod: 'click', continuous: true });
+    expect(h.dragPan.getActive()).toBe(true);
+    h.tap(0, 0);
+    h.tap(80, 50);
+    expect(drawEnds).toHaveLength(3);
+    expect(plot.plotDraw.isDrawing()).toBe(true);
+    plot.plotDraw.deactivate();
+    vi.advanceTimersByTime(300);
+    expect(clicks).toHaveLength(0);
+    expect(singleClicks).toHaveLength(0);
+
+    // Missing getPixelFromCoordinate falls back safely to 40x24 and drawEnd throwing still cleans up
+    const throwingPlot = new Plot(h.map);
+    cleanups.push(() => throwingPlot.destroy());
+    (h.map as any).getPixelFromCoordinate = () => undefined;
+    throwingPlot.plotDraw.on('drawEnd', () => {
+      throw new Error('listener boom');
+    });
+    throwingPlot.plotDraw.activate(PlotTypes.TEXTAREA);
+    h.tap(10, 10);
+    expect(() => h.pointerDown(90, 60)).toThrow('listener boom');
+    expect(throwingPlot.plotDraw.isDrawing()).toBe(false);
+    expect(h.dragPan.getActive()).toBe(true);
+    expect(h.doubleClickZoom.getActive()).toBe(true);
+    expect(h.layers.getLength()).toBe(1);
+  });
+
+  test('showVertices lazily mounts sketch on mouse pointermove before 1st click, skips touch, and clears on pointerleave/deactivate', () => {
+    const h = createPointerMapHarness();
+    const plot = new Plot(h.map);
+    cleanups.push(() => plot.destroy());
+
+    plot.plotDraw.activate(PlotTypes.POLYGON, { showVertices: true });
+    expect(h.layers.getLength()).toBe(1);
+
+    // Touch move does NOT show pre-click dot or mount sketch
+    h.pointerMove(10, 15, { pointerType: 'touch' });
+    expect(h.layers.getLength()).toBe(1);
+
+    // Mouse move lazily mounts sketch and tracks pre-click cursor dot
+    h.pointerMove(25, 35, { pointerType: 'mouse' });
+    expect(h.layers.getLength()).toBe(2);
+    const sketchLayer = h.layers.item(1);
+    expect(sketchLayer.getClassName()).toBe('ol-layer ol-plot-sketch');
+    const [vertexFeature] = sketchLayer.getSource().getFeatures();
+    expect(vertexFeature.getGeometry().getCoordinates()).toEqual([[25, 35]]);
+
+    // pointerleave clears pre-click vertex coordinates
+    h.viewportHub.dispatch('pointerleave', {});
+    expect(vertexFeature.getGeometry().getCoordinates()).toEqual([]);
+
+    // deactivate unmounts sketch
+    plot.plotDraw.deactivate();
+    expect(h.layers.getLength()).toBe(1);
+  });
+
+  test('avoidAxisCollapse prevents zero-area collapse on 2-point bounding-box shapes while preserving Polyline axis snap', () => {
+    const h = createPointerMapHarness();
+    const plot = new Plot(h.map);
+    cleanups.push(() => plot.destroy());
+
+    // RectAngle with snap.axis and angleStep: 90 must NOT collapse to dx=0 or dy=0
+    plot.plotDraw.activate(PlotTypes.RECTANGLE, { snap: { axis: true }, angleStep: 90 });
+    h.tap(0, 0);
+    h.tap(50, 4);
+    const rectFeat = plot.plotDraw.drawLayer.getSource()!.getFeatures()[0];
+    const rectExt = rectFeat.getGeometry()!.getExtent();
+    expect(rectExt[2] - rectExt[0]).toBeGreaterThan(0);
+    expect(rectExt[3] - rectExt[1]).toBeGreaterThan(0);
+
+    // Ellipse with snap.axis must NOT collapse
+    plot.plotDraw.activate(PlotTypes.ELLIPSE, { snap: { axis: true }, angleStep: 90 });
+    h.tap(0, 0);
+    h.tap(4, 60);
+    const ellipseFeat = plot.plotDraw.drawLayer.getSource()!.getFeatures()[1];
+    const ellipseExt = ellipseFeat.getGeometry()!.getExtent();
+    expect(ellipseExt[2] - ellipseExt[0]).toBeGreaterThan(0);
+    expect(ellipseExt[3] - ellipseExt[1]).toBeGreaterThan(0);
+
+    // Polyline still snaps to horizontal axis under snap.axis (isolated from prior vertices)
+    plot.plotDraw.activate(PlotTypes.POLYLINE, { snap: { axis: true } });
+    h.tap(100, 100);
+    h.tap(150, 103);
+    expect(plot.plotDraw.finish()).toBe(true);
+    const lineFeat = plot.plotDraw.drawLayer.getSource()!.getFeatures()[2];
+    const linePts = (lineFeat.getGeometry() as any).getPoints();
+    expect(linePts[1][1]).toBe(100);
+  });
+
+  test('PlotMode.add(originalEvent), PlotEdit.deactivate(event), plot.shouldIgnoreMapEvent, and legacy RectAngle isFill normalization', () => {
+    const h = createPointerMapHarness();
+    const plot = new Plot(h.map);
+    cleanups.push(() => plot.destroy());
+
+    // Custom PlotMode forwards originalEvent into consumed set
+    const modeOrig = { tag: 'mode-finish' };
+    plot.plotDraw.registry.registerMode('test-mode-consumed', (ctx) => {
+      ctx.add([12, 34], modeOrig);
+      return () => {};
+    });
+    plot.plotDraw.activate(PlotTypes.POINT, { mode: 'test-mode-consumed' });
+    expect(plot.plotDraw.isDrawing()).toBe(false);
+    expect(plot.shouldIgnoreMapEvent({ originalEvent: modeOrig })).toBe(true);
+    expect(plot.shouldIgnoreMapEvent({ originalEvent: { tag: 'next' } })).toBe(false);
+
+    // Legacy RectAngle top-level { isFill: false } normalized into params.isFill
+    plot.plotDraw.activate(PlotTypes.RECTANGLE, { isFill: false } as any);
+    h.tap(0, 0);
+    h.tap(40, 30);
+    const rectFeat = plot.plotDraw.drawLayer.getSource()!.getFeatures()[1];
+    expect(rectFeat.get('isFill')).toBeUndefined();
+    expect(rectFeat.get('params')?.isFill).toBe(false);
+    expect(rectFeat.getGeometry()?.get('params')?.params?.isFill).toBe(false);
+
+    // PlotEdit.deactivate(event) marks originalEvent only when actively editing
+    const idleOrig = { tag: 'idle-click' };
+    plot.plotEdit.deactivate({ originalEvent: idleOrig });
+    expect(plot.shouldIgnoreMapEvent({ originalEvent: idleOrig })).toBe(false);
+
+    plot.plotEdit.activate(rectFeat);
+    const exitOrig = { tag: 'edit-exit-click' };
+    plot.plotEdit.deactivate({ originalEvent: exitOrig });
+    expect(plot.shouldIgnoreMapEvent({ originalEvent: exitOrig })).toBe(true);
+    expect(plot.shouldIgnoreMapEvent({ originalEvent: { tag: 'after-exit' } })).toBe(false);
   });
 });
