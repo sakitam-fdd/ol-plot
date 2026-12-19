@@ -148,7 +148,7 @@ const removeShape = registry.register({
   minPoints: 2,
   maxPoints: 2,
   defaultParams: { scale: 1 },
-  capabilities: { draggable: true, rotatable: true, scalable: true, editableVertices: false },
+  capabilities: { draggable: true, rotatable: true, scalable: true, editableVertices: false, compound: true },
   generate: ([a, b]) => (b ? [a, b, [a[0], b[1]]] : []),
   validate: (points) => points.length >= 2,
 })
@@ -163,7 +163,14 @@ const removeMode = registry.registerMode('twoClicks', ({ map, add }) => {
 plot.plotDraw.activate('Triangle', { mode: 'twoClicks', behaviors: ['grid'] })
 ```
 
-`registry.register` 同时支持 `Point`（`minPoints >= 1`）、`LineString` 与 `Polygon`，可通过 `registry.get(type)` 与 `registry.list()` 读取元信息，并在 `capabilities` 中限制拖动、旋转、缩放或控制点增删。注册只影响当前实例。自定义模式返回释放函数，负责解除自己的监听。工具停用并且不再需要恢复这些图形后，可调用各注册函数返回的注销方法。
+`registry.register` 同时支持 `Point`（`minPoints >= 1`）、`LineString` 与 `Polygon`，可通过 `registry.get(type)` 与 `registry.list()` 读取元信息，并在 `capabilities` 中限制拖动、旋转、缩放、控制点增删或复合部件操作。注册只影响当前实例。自定义模式返回释放函数，负责解除自己的监听。工具停用并且不再需要恢复这些图形后，可调用各注册函数返回的注销方法。
+
+- **`capabilities.compound` 单部件保护**：默认为允许以兼容普通线/面；声明 `compound: false` 后，`plot.plotDraw.appendPart(feature)` 与 `plot.plotDraw.drawHole(feature)` 会直接返回 `false`，不修改原要素的 `plotType`、几何或 `params`。
+- **`params` 单一数据源与托管样式保护**：通过 `registry.register({ style })` 声明样式工厂（含 `StyleFunction` 或自定义 `Style.renderer`）的扩展图形默认进入托管样式态（`managedStyle`，向后兼容 `markerManagedStyle`）：
+  - `params` 作为要素、几何、撤销快照、复制与序列化的单一数据源。`plot.store.update(id, { params })` 会同步更新要素与几何参数、按需重算几何并纳入 `history.undo()` / `redo()`；`getFeatures()` / `exportScene()` 自动跳过不可序列化的 `getStyleCode()`，恢复时经 `registry.resolveStyle()` 重建托管样式。
+  - `plot.store.setStyle(feature, style)` 遇到托管样式要素时返回 `false` 拒绝静默覆写；绘制初始化时显式传入 `plotParams.style` 仍作为非托管静态样式放行。
+  - `plot.store.copy(id, offset)` 会深拷贝 JSON 可序列化的 `params` 并重建独立托管样式，修改副本不会影响原要素。
+  - `PlotUtils` 旧样式辅助方法（`getStyleCode`、`setBorderColor`、`setBorderWidth`、`setBackgroundColor`、`setOpacity`）遇到 `StyleFunction` 或带自定义 `renderer` 的 `Style` 时静默返回 `undefined` 或无操作，不抛错也不刷控制台警告。
 
 除 `importGeoJSON` 外，也可交互式绘制多部件图形或为已有面要素挖孔：
 
@@ -281,7 +288,7 @@ const detach = () => control.destroy()
 ### 从已有示例迁移
 
 1. 删除业务侧重复创建的框选遮罩、变换手柄和地图事件监听。将原有框选、删除、退出按钮绑定至上面的控件方法。应用卸载时调用 `plot.destroy()`。
-2. 需要连续改色时使用 `plot.store.setStyle(feature, style, 300)`。同一要素 300 毫秒内的相邻样式替换合并为一次撤销。默认窗口为 0。传入新的 Style 或数组，避免原地修改旧引用。锁定项、非当前源要素及已有待提交编辑的要素返回 false。
+2. 需要连续改色时使用 `plot.store.setStyle(feature, style, 300)`。同一要素 300 毫秒内的相邻样式替换合并为一次撤销。默认窗口为 0。传入新的 Style 或数组，避免原地修改旧引用。锁定项、托管样式要素、非当前源要素及已有待提交编辑的要素返回 false。
 3. 历史按操作组限制容量，不按字节限制。样式替换只保留前后样式引用。同步事务、其他操作、撤销和重做会隔开合并记录。大场景切换后如无需回退可调用 `plot.history.clear()`。
 4. 吸附候选按几何修订号缓存，坐标变化后下一次查询重建该几何索引。使用公开几何更新方法，避免绕过 change 通知。重合时顶点优先于中点。
 5. 示例插件按 `plot.plotDraw.registry.apiVersion` 检查注册接口，当前为 1。恢复含自定义类型的场景前须注册相同图形。历史场景和原有绘制入口保持可用。
@@ -335,10 +342,12 @@ async function enableEditing() {
 
 | 子入口 | 能力与依赖 |
 | --- | --- |
-| ol-plot/core | 核心绘制、PlotEdit、数据和历史，不含变换手柄实现 |
+| ol-plot/core | 核心绘制、PlotEdit、数据和历史，不含变换手柄实现与气象扩展 |
 | ol-plot/editor | `attachEditControl(plot, options)`，随 Plot 销毁释放 |
 | ol-plot/export-map | `await exportMap(map, ratio, signal)`，在浏览器下载 PNG，返回是否等到 rendercomplete，取消也返回 false |
 | ol-plot/topology | `combine(plot, features, operation)`，需另外安装 polygon-clipping 0.15.7 兼容版 |
+| ol-plot/markers | 特殊标注点扩展（`registerMarkerShapes` 等），采用托管样式持久化 |
+| ol-plot/meteorology | 12 类气象专业人工标绘（`registerMeteorologicalShapes`、主题配置、高频翻转/反向与气象 GeoJSON 适配器），不增加 `ol-plot/core` 体积 |
 
 拓扑操作为 union、intersection、difference、xor 或 repair。返回新增结果的面部件数量，0 表示无结果。输入应为当前地图投影的面，输出通过 GeoJSON 导入，保留原图并支持撤销。地图使用额外用户投影时请先自行统一坐标系。PNG 模块依赖浏览器 DOM、Canvas 图层及可读的跨域资源。
 
@@ -389,3 +398,117 @@ function release() {
 `vertexTools` 默认关闭，在激活图形前开启。折线、多边形、曲线和闭合曲线可插入和删除控制点。编辑吸附默认关闭，启用时排除当前图形。通过 `plot.plotEdit.setControlPoints(points)` 精确替换当前图形的等量二维控制点，返回布尔值。不能修改锁定顶点。通过 `plot.store.update(id, { name, group, locked })` 更新属性，导出时使用 `plot.exportScene(['name', 'group', 'locked', 'lockedVertices'])`。
 
 设置正数 historyLimit 后可调用 `history.beginEdit()`。事务中 `history.inEdit` 为 true，不能重复开启、撤销或重做。提交将期间记录的修改合为一步，回滚则逆序还原并保留此前的重做记录。选择集、地图视图和直接绕过 SDK 的修改不进入事务。
+
+## 气象专业人工标绘（`ol-plot/meteorology`）
+
+`ol-plot/meteorology` 是独立可选 ESM 子路径，向当前 `Plot` 实例注册 12 类 `PascalCase` 气象标绘图形，全部要素托管于 `Plot` 单一正式矢量层，通过样式 `zIndex`（雷暴面 `10` < 天气线 `100` < 标签 `200`）维持层叠顺序。所有气象图形均采用向心 Catmull–Rom（`alpha = 0.5`）平滑曲线、托管样式保护与单部件约束（`capabilities.compound = false`），兼容 OpenLayers `6.15`–`10.x` 及 `'dom'` / `'canvas'` 双控制点编辑模式。
+
+> [!IMPORTANT]
+> 调用 `plot.importScene()`、`plot.plotUtils.addFeatures()` 或 `importMeteorologicalGeoJSON()` 恢复气象要素前，须先在同一 `Plot` 实例上执行 `registerMeteorologicalShapes(plot.plotDraw.registry, options?)`。
+
+### 12 类气象标绘类型（`METEOROLOGICAL_TYPES`）
+
+| 类型（`PascalCase`） | 中文名 | 几何 | 最小点数 | 渲染与语义要点 |
+| --- | --- | --- | --- | --- |
+| `ColdFront` | 冷锋 | `LineString` | 2 | 蓝色实线 + 同侧实心蓝三角（`symbolSide`） |
+| `WarmFront` | 暖锋 | `LineString` | 2 | 红色实线 + 同侧实心红半圆（`symbolSide`） |
+| `StationaryFront` | 静止锋 | `LineString` | 2 | 红/蓝中点分段底线 + 分居两侧 ABAB 交替红半圆与蓝三角；`symbolSide` 锚定暖锋红半圆侧 |
+| `OccludedFront` | 锢囚锋 | `LineString` | 2 | 紫色实线 + 同侧 ABAB 交替紫半圆与紫三角（`symbolSide`、`phase`） |
+| `RidgeAxis` | 高压脊 | `LineString` | 2 | 平滑实线轴线 + 独立原生 `Text` 标签 |
+| `TroughAxis` | 低压槽 | `LineString` | 2 | 平滑虚线轴线 + 独立原生 `Text` 标签 |
+| `ShearLine` | 切变线 | `LineString` | 2 | 默认对称横穿主线的法向短标记（不绑定 `symbolSide` / 翻转）；主题或 `linePattern` 可切换 `double-dashed` 平行双虚线 |
+| `ConvergenceLine` | 辐合线 | `LineString` | 2 | 两侧尖端贴线的成对辐合箭头；`showConvergenceCue: false` 退化为纯轴线 |
+| `SquallLine` | 飑线 | `LineString` | 2 | `dash-dot` / `dash-dot-dot` 专用线型，不使用锋面三角形 |
+| `JetAxis` | 急流轴 | `LineString` | 2 | 粗紫主轴 + 沿局部切线方向箭头（`flowDirection`）+ 默认上移 `labelOffsetY: -18` 的直角框标签 |
+| `Streamline` | 流线 | `LineString` | 2 | 手绘平滑方向曲线 + 沿局部切线周期排布实心箭头（`flowDirection`） |
+| `ThunderstormArea` | 雷暴区 | `Polygon` | 3 | 平滑闭合面 + 半透明填充 + 虚线描边 + 按屏幕外接框面积分档（`< 1800 CSS px²` 隐去 / 中面 1 个 / 大面最多 3 个）且 `ctx.clip()` 裁切的内部雷电装饰 + `overflow: true` 标签 |
+
+### `MeteorologicalParams` 与 `MeteorologicalTheme` 定制
+
+- **渲染控制参数**：`symbolSide`（`'left' | 'right'`，仅 4 类锋面）、`flowDirection`（`'forward' | 'reverse'`，仅 `JetAxis` / `Streamline`）、`phase`（`0 | 1`，仅 `StationaryFront` / `OccludedFront`）、`symbolSpacingPx`、`symbolSizePx`、`linePattern`（`'solid' | 'dashed' | 'dash-dot' | 'dash-dot-dot' | 'double-dashed'`）、`showConvergenceCue`、`showDecorations`、`label`、`showLabel`、`color`、`lineWidth`。
+- **业务元数据参数**：`analysisTime`、`validTime`、`status`（`'history' | 'live' | 'forecast' | 'amended'`，纯业务元数据，默认不隐式覆写线型或透明度）、`level`、`levelType`（`'surface' | 'isobaric' | 'altitude'`）、`intensity`、`value`、`unit`、`movementDirection`（0–360° 顺时针真北移向，独立于 `symbolSide`）、`movementSpeed`、`sourceType`、`metadata`。
+- **标签拼装规则**：`showLabel === false` 时隐藏标签；显式非空 `label` 优先覆盖自动拼装；留空时按结构化字段自动拼装（如 `JetAxis` 自动拼装为 `70 kt / 200 hPa`，`ThunderstormArea` 自动拼装 `intensity / validTime`）。
+- **主题定制**：注册时可通过 `registerMeteorologicalShapes(registry, { theme })` 局部覆写 `DEFAULT_METEOROLOGICAL_THEME`（亦导出 `mergeMeteorologicalTheme`、`METEOROLOGICAL_AREA_Z_INDEX`、`METEOROLOGICAL_LINE_Z_INDEX`、`METEOROLOGICAL_LABEL_Z_INDEX`），可配置字段包括 `color`、`secondaryColor`、`fillColor`、`lineWidth`、`lineDash`、`symbolSpacingPx`、`symbolSizePx`、`endMarginPx`、`zIndex`、`shearMode`（`'ticks' | 'double-dashed'`）、`doubleDashOffsetPx`、`labelColor`、`labelHaloColor`、`labelBackgroundColor`、`labelBorderColor` 与 `labelOffsetY`。
+
+### 辅助操作与气象 GeoJSON 交换
+
+| 导出函数 | 说明 |
+| --- | --- |
+| `registerMeteorologicalShapes(registry, options?)` | 注册全部 12 类气象图形并返回幂等卸载函数 |
+| `isMeteorologicalType(type)` | 类型守卫，判断是否为 12 类 `PascalCase` 气象类型之一 |
+| `updateMeteorologicalParams(plot, id, patch)` | 合并更新气象 `params`，经 `PlotStore` 提交以支持实时重绘与撤销/重做 |
+| `flipMeteorologicalSide(plot, id)` | 一键翻转 4 类锋面的 `symbolSide`（静止锋稳定交换红半圆与蓝三角两侧且不改 `phase`），其他类型返回 `false` |
+| `reverseMeteorologicalDirection(plot, id)` | 一键切换 `JetAxis` / `Streamline` 的 `flowDirection`（不反转控制点数组顺序），其他类型返回 `false` |
+| `hasMeteorologicalSelfIntersection(feature)` | 软检测气象线或雷暴区平滑几何是否自相交（不阻断手绘） |
+| `exportMeteorologicalGeoJSON(plot, options?)` | 导出标准 `EPSG:4326` 气象 `FeatureCollection`；默认 `meteorologyOnly: true`、`includeControlPoints: true`（可设为 `false` 仅输出平滑几何），支持 `preserveSourceType`、`typeMap`、`dataProjection`、`featureProjection` |
+| `importMeteorologicalGeoJSON(plot, fc, options?)` | 在单次 `history.transaction` 中导入气象 GeoJSON；开箱兼容 `PascalCase` 与内置 `snake_case`（如 `cold_front` → `ColdFront`），并支持自定义 `typeAliases`（如 `{ '低压脊': 'TroughAxis' }`）同时自动保留 `sourceType`；优先按 `controlPoints` 恢复可编辑对象，支持 `defaultParams` |
+
+### 最小可运行示例
+
+```ts
+import Map from 'ol/Map'
+import View from 'ol/View'
+import Plot from 'ol-plot/core'
+import 'ol-plot/core.css'
+import {
+  exportMeteorologicalGeoJSON,
+  flipMeteorologicalSide,
+  hasMeteorologicalSelfIntersection,
+  importMeteorologicalGeoJSON,
+  registerMeteorologicalShapes,
+  reverseMeteorologicalDirection,
+  updateMeteorologicalParams,
+} from 'ol-plot/meteorology'
+
+const map = new Map({
+  target: 'map',
+  view: new View({ center: [12958000, 4852000], zoom: 5 }),
+})
+
+const plot = new Plot(map, { historyLimit: 50 })
+const unregisterMeteorology = registerMeteorologicalShapes(plot.plotDraw.registry, {
+  theme: {
+    ShearLine: { shearMode: 'double-dashed', doubleDashOffsetPx: 2.5 },
+    JetAxis: { labelOffsetY: -20 },
+  },
+})
+
+// 1. 精确绘制冷锋、急流轴与雷暴区
+plot.plotDraw.drawCoordinates(
+  'ColdFront',
+  [[12400000, 4600000], [12950000, 4900000], [13500000, 4700000]],
+  { params: { symbolSide: 'left', level: 850, levelType: 'isobaric' } },
+)
+plot.plotDraw.drawCoordinates(
+  'JetAxis',
+  [[12300000, 5200000], [13000000, 5350000], [13650000, 5150000]],
+  { params: { value: 70, unit: 'kt', level: 200, levelType: 'isobaric' } },
+)
+plot.plotDraw.drawCoordinates(
+  'ThunderstormArea',
+  [[12750000, 4550000], [13250000, 4550000], [13200000, 4950000], [12700000, 4920000]],
+  { params: { intensity: '强雷暴', validTime: '12Z' } },
+)
+
+// 2. 属性修订、一键翻转与反向（均支持 history.undo / redo）
+const [front, jet, storm] = plot.store.getAll()
+updateMeteorologicalParams(plot, front.getId()!, { symbolSpacingPx: 44, validTime: '06Z' })
+flipMeteorologicalSide(plot, front.getId()!)
+reverseMeteorologicalDirection(plot, jet.getId()!)
+if (hasMeteorologicalSelfIntersection(storm)) {
+  console.warn('雷暴区边界存在自相交，请调整控制点')
+}
+
+// 3. 气象 GeoJSON 往返（兼容 snake_case 与历史业务别名）
+const fc = exportMeteorologicalGeoJSON(plot)
+plot.plotUtils.removeAllFeatures()
+importMeteorologicalGeoJSON(plot, fc, {
+  typeAliases: { 低压脊: 'TroughAxis' },
+})
+
+// 4. 页面卸载时清理
+function dispose() {
+  unregisterMeteorology()
+  plot.destroy()
+}
+```
