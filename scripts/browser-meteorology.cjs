@@ -138,7 +138,7 @@ window.disposeScenario = () => {
   }
 };
 
-window.verifyAllTwelveShapes = () => {
+window.verifyAllMeteorologicalShapes = () => {
   const map = activeMap;
   const plot = activePlot;
   const dpr = activeDpr;
@@ -167,6 +167,22 @@ window.verifyAllTwelveShapes = () => {
     JetAxis: { flowDirection: 'forward', value: 70, unit: 'kt', level: 200, levelType: 'isobaric' },
     Streamline: { flowDirection: 'forward' },
     ThunderstormArea: { intensity: '强雷暴', validTime: '12Z', showDecorations: true },
+    WeatherArea: {
+      areaKind: 'convective',
+      patternKind: 'anchored-symbol',
+      borderStyle: 'scalloped',
+      symbolId: 'icing',
+      intensity: '强对流',
+      showDecorations: true,
+    },
+    PrecipitationArea: {
+      areaKind: 'precipitation',
+      patternKind: 'hatch',
+      borderStyle: 'solid',
+      symbolId: 'rain',
+      intensity: '暴雨',
+      showDecorations: true,
+    },
   };
 
   const results = {};
@@ -178,7 +194,8 @@ window.verifyAllTwelveShapes = () => {
     const emptyInk = countNonTransparent(emptyCanvas, dpr, 0, 0, ${MAP_WIDTH}, ${MAP_HEIGHT});
     if (emptyInk !== 0) throw new Error('Map not empty before drawing ' + type + ': ' + emptyInk);
 
-    const pts = type === 'ThunderstormArea' ? polyPts : linePts;
+    const isArea = type === 'ThunderstormArea' || type === 'WeatherArea' || type === 'PrecipitationArea';
+    const pts = isArea ? polyPts : linePts;
     const feat = drawScreenShape(map, plot, type, pts, defaultParamsByType[type]);
     if (!feat || feat.get('plotType') !== type) {
       throw new Error('Unexpected feature plotType for ' + type);
@@ -199,6 +216,16 @@ window.verifyAllTwelveShapes = () => {
     results[type] = ink;
     if (ink < 80) {
       throw new Error('Insufficient rendered pixels for ' + type + ': ' + ink);
+    }
+    if (type === 'WeatherArea' || type === 'PrecipitationArea') {
+      const hitInterior = map.forEachFeatureAtPixel([290, 210], (f) => f);
+      if (hitInterior !== feat) {
+        throw new Error('Hit detection failed inside ' + type);
+      }
+      const hitOutside = map.forEachFeatureAtPixel([30, 30], (f) => f);
+      if (hitOutside) {
+        throw new Error('Unexpected hit outside ' + type);
+      }
     }
   }
   return results;
@@ -654,6 +681,8 @@ window.verifySceneAndGeoJSONRoundTrip = () => {
   const cf = drawScreenShape(map, plot, 'ColdFront', [[80, 140], [260, 120], [450, 150]], {
     symbolSide: 'right',
     symbolSpacingPx: 42,
+    hollow: true,
+    frontActivity: 'frontogenesis',
     level: 850,
     levelType: 'isobaric',
   });
@@ -672,6 +701,12 @@ window.verifySceneAndGeoJSONRoundTrip = () => {
     intensity: '强雷暴',
     validTime: '12Z',
   });
+  const wa = drawScreenShape(map, plot, 'WeatherArea', [[100, 110], [240, 110], [240, 230], [100, 230]], {
+    areaKind: 'fog',
+    patternKind: 'horizontal-bars',
+    borderStyle: 'scalloped',
+    validTime: '06Z',
+  });
 
   // 1. exportScene -> clear -> importScene
   const scene = JSON.parse(JSON.stringify(plot.exportScene()));
@@ -682,13 +717,20 @@ window.verifySceneAndGeoJSONRoundTrip = () => {
   plot.importScene(scene);
   map.renderSync();
   const restored = plot.store.getAll();
-  if (restored.length !== 4) throw new Error('importScene expected 4 features, got ' + restored.length);
+  if (restored.length !== 5) throw new Error('importScene expected 5 features, got ' + restored.length);
   const restoredCf = restored.find((f) => f.get('plotType') === 'ColdFront');
   const restoredSf = restored.find((f) => f.get('plotType') === 'StationaryFront');
   const restoredJet = restored.find((f) => f.get('plotType') === 'JetAxis');
   const restoredTs = restored.find((f) => f.get('plotType') === 'ThunderstormArea');
-  if (!restoredCf || restoredCf.get('params')?.symbolSide !== 'right' || restoredCf.get('params')?.level !== 850) {
-    throw new Error('ColdFront params lost in scene round-trip');
+  const restoredWa = restored.find((f) => f.get('plotType') === 'WeatherArea');
+  if (
+    !restoredCf ||
+    restoredCf.get('params')?.symbolSide !== 'right' ||
+    restoredCf.get('params')?.hollow !== true ||
+    restoredCf.get('params')?.frontActivity !== 'frontogenesis' ||
+    restoredCf.get('params')?.level !== 850
+  ) {
+    throw new Error('ColdFront params (incl. hollow/frontActivity) lost in scene round-trip');
   }
   if (!restoredSf || restoredSf.get('params')?.phase !== 1) {
     throw new Error('StationaryFront phase lost in scene round-trip');
@@ -699,12 +741,15 @@ window.verifySceneAndGeoJSONRoundTrip = () => {
   if (!restoredTs || restoredTs.get('params')?.intensity !== '强雷暴') {
     throw new Error('ThunderstormArea params lost in scene round-trip');
   }
+  if (!restoredWa || restoredWa.get('params')?.borderStyle !== 'scalloped' || restoredWa.get('params')?.areaKind !== 'fog') {
+    throw new Error('WeatherArea params lost in scene round-trip');
+  }
   const sceneInk = countNonTransparent(compositeVectorCanvases(map, dpr), dpr, 0, 0, ${MAP_WIDTH}, ${MAP_HEIGHT});
   if (sceneInk < 500) throw new Error('Restored scene canvas unexpectedly empty: ' + sceneInk);
 
   // 2. exportMeteorologicalGeoJSON -> clear -> importMeteorologicalGeoJSON (including aliases)
   const fc = exportMeteorologicalGeoJSON(plot);
-  if (fc.type !== 'FeatureCollection' || fc.features.length !== 4) {
+  if (fc.type !== 'FeatureCollection' || fc.features.length !== 5) {
     throw new Error('exportMeteorologicalGeoJSON returned invalid collection');
   }
   for (const f of fc.features) {
@@ -762,8 +807,24 @@ window.verifySceneAndGeoJSONRoundTrip = () => {
   });
   map.renderSync();
 
-  if (imported.length !== 6 || plot.store.getAll().length !== 6) {
-    throw new Error('importMeteorologicalGeoJSON expected 6 features, got ' + imported.length);
+  if (imported.length !== 7 || plot.store.getAll().length !== 7) {
+    throw new Error('importMeteorologicalGeoJSON expected 7 features, got ' + imported.length);
+  }
+  const geoColdFront = imported.find((f) => f.get('plotType') === 'ColdFront' && f.getId() !== 'alias-snake');
+  if (
+    !geoColdFront ||
+    geoColdFront.get('params')?.hollow !== true ||
+    geoColdFront.get('params')?.frontActivity !== 'frontogenesis'
+  ) {
+    throw new Error('ColdFront hollow/frontActivity lost in GeoJSON round-trip');
+  }
+  const geoWeatherArea = imported.find((f) => f.get('plotType') === 'WeatherArea');
+  if (
+    !geoWeatherArea ||
+    geoWeatherArea.get('params')?.borderStyle !== 'scalloped' ||
+    geoWeatherArea.get('params')?.areaKind !== 'fog'
+  ) {
+    throw new Error('WeatherArea params lost in GeoJSON round-trip');
   }
   const snakeFeat = plot.store.get('alias-snake');
   if (!snakeFeat || snakeFeat.get('plotType') !== 'ColdFront' || snakeFeat.get('params')?.sourceType !== 'cold_front') {
@@ -1077,9 +1138,9 @@ async function run() {
         [sc.projection, sc.zoom, sc.rotation, sc.dpr],
       );
 
-      // 1. All 12 shapes render non-empty pixels
-      const renderSummary = await page.evaluate(() => window.verifyAllTwelveShapes());
-      assert.equal(Object.keys(renderSummary).length, 12);
+      // 1. All 14 shapes render non-empty pixels
+      const renderSummary = await page.evaluate(() => window.verifyAllMeteorologicalShapes());
+      assert.equal(Object.keys(renderSummary).length, 14);
 
       // 2. StationaryFront end-cap bounds
       const boundsSummary = await page.evaluate(() => window.verifyStationaryFrontBounds());
@@ -1106,8 +1167,8 @@ async function run() {
 
       // 6. exportScene/importScene & exportMeteorologicalGeoJSON/importMeteorologicalGeoJSON with aliases
       const roundTrip = await page.evaluate(() => window.verifySceneAndGeoJSONRoundTrip());
-      assert.equal(roundTrip.sceneCount, 4);
-      assert.equal(roundTrip.geoCount, 6);
+      assert.equal(roundTrip.sceneCount, 5);
+      assert.equal(roundTrip.geoCount, 7);
 
       // 7. exportMap PNG export without canvas taint and excluding edit control points ('dom' & 'canvas')
       const editFeatureId = await page.evaluate(() => window.prepareExportMapScene());
@@ -1130,7 +1191,7 @@ async function run() {
       assert.deepEqual(pageErrors, [], `Page errors in ${sc.name}: ${pageErrors.join('; ')}`);
       assert.deepEqual(consoleErrors, [], `Console errors in ${sc.name}: ${consoleErrors.join('; ')}`);
       console.log(
-        `[PASS] ${sc.name}: 12 shapes, bounds, hit+zIndex, storm tiering (${tierSummary.small.clusters}/${tierSummary.medium.clusters}/${tierSummary.large.clusters}), dom/canvas edit, flip/reverse, round-trip, exportMap`,
+        `[PASS] ${sc.name}: 14 shapes, bounds, hit+zIndex, storm tiering (${tierSummary.small.clusters}/${tierSummary.medium.clusters}/${tierSummary.large.clusters}), dom/canvas edit, flip/reverse, round-trip, exportMap`,
       );
       await page.close();
     }
@@ -1311,7 +1372,7 @@ async function runStudioChecks(browser) {
     assert.equal(await exportMeteoBtn.isDisabled(), true, '导出气象 GeoJSON should be disabled when 0 meteo features exist');
     await inspector.getByRole('tab', { name: '样式属性' }).click();
 
-    // 3. Verify all 12 meteorological tools are present under '气象标绘' category
+    // 3. Verify all 14 meteorological tools are present under '气象标绘' category
     const sidebar = page.locator('aside').first();
     await sidebar.getByRole('button', { name: '气象标绘', exact: true }).click();
     const expectedLabels = [
@@ -1327,13 +1388,15 @@ async function runStudioChecks(browser) {
       '急流轴',
       '流线',
       '雷暴区',
+      '降水区',
+      '天气区',
     ];
     for (const label of expectedLabels) {
       await sidebar.locator('button', { hasText: label }).first().waitFor({ state: 'visible' });
     }
     const toolGridButtons = sidebar.locator('div.grid.grid-cols-2:not([role="group"]) > button');
     const visibleToolButtons = await toolGridButtons.count();
-    assert.equal(visibleToolButtons, 12, `Expected 12 meteorological tool buttons, got ${visibleToolButtons}`);
+    assert.equal(visibleToolButtons, 14, `Expected 14 meteorological tool buttons, got ${visibleToolButtons}`);
 
     const mapBox = await mapLocator.boundingBox();
     assert.ok(mapBox && mapBox.width > 300 && mapBox.height > 300, 'Studio map bounding box invalid');
@@ -1416,8 +1479,8 @@ async function runStudioChecks(browser) {
       [0.65, 0.78],
     ]);
     assert.equal(await spacingInput.count(), 1, 'ConvergenceLine with cue on should show spacing control');
-    const cueCheckbox = meteoInspector.locator('label', { hasText: '显示双侧辐合箭头' }).locator('input[type="checkbox"]');
-    await cueCheckbox.uncheck();
+    const cueSwitch = meteoInspector.getByRole('switch', { name: '显示双侧辐合箭头' });
+    await cueSwitch.click();
     assert.equal(await spacingInput.count(), 0, 'ConvergenceLine with cue off should hide spacing control');
 
     // 8. Special Marker editing works without snapping back, with Undo/Redo
@@ -1425,7 +1488,7 @@ async function runStudioChecks(browser) {
     await sidebar.locator('li button', { hasText: '锦江险情标记点' }).first().click();
     const markerSection = inspector.locator('section', { has: page.locator('h3', { hasText: '特殊标记点外观' }) });
     await markerSection.waitFor({ state: 'visible' });
-    const markerLabelInput = markerSection.locator('input[type="text"]');
+    const markerLabelInput = markerSection.getByLabel('图标下方标注文字');
     const markerColorInput = markerSection.locator('input[type="color"]');
     assert.equal(await markerLabelInput.inputValue(), '险情标记 #1');
     await markerLabelInput.fill('演练新标记');
@@ -1515,7 +1578,7 @@ async function runStudioChecks(browser) {
     assert.deepEqual(pageErrors, [], `Studio page errors: ${pageErrors.join('; ')}`);
     assert.deepEqual(consoleErrors, [], `Studio console errors: ${consoleErrors.join('; ')}`);
     console.log(
-      '[PASS] Studio E2E: 12 meteo tools, dedicated Inspector, flip/reverse+undo/redo, ShearLine/ConvergenceLine spacing UX, Special Marker update+undo/redo, disabled GeoJSON button, scene restore, PNG export, 1440/768/375 responsive check',
+      '[PASS] Studio E2E: 14 meteo tools, dedicated Inspector, flip/reverse+undo/redo, ShearLine/ConvergenceLine spacing UX, Special Marker update+undo/redo, disabled GeoJSON button, scene restore, PNG export, 1440/768/375 responsive check',
     );
     await page.close();
   } finally {

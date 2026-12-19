@@ -89,7 +89,7 @@ function sanitizePolygonRings(rawRings: unknown): Coordinate[][] {
   return rings;
 }
 
-function unpackPolygons(pixelCoordinates: unknown, state: RenderState): Coordinate[][][] {
+export function unpackPolygons(pixelCoordinates: unknown, state: RenderState): Coordinate[][][] {
   if (!Array.isArray(pixelCoordinates) || pixelCoordinates.length === 0) return [];
   const geomType = state.geometry && typeof state.geometry.getType === 'function' ? state.geometry.getType() : '';
   const polygons: Coordinate[][][] = [];
@@ -147,7 +147,7 @@ function distanceToRings(pt: Coordinate, rings: readonly Coordinate[][]): number
 
 /**
  * Compute deterministic screen-space interior anchors for ThunderstormArea lightning decorations
- * tiered by screen bounding-box area in CSS px²:
+ * tiered by rotation-invariant true polygon area in CSS px²:
  * - < 1800 CSS px²: 0 anchors ('hidden')
  * - 1800..14400 CSS px²: 1 primary interior point ('medium')
  * - >= 14400 CSS px²: up to 3 interior anchors with edge and pair clearance ('large')
@@ -178,18 +178,20 @@ export function computeThunderstormAnchors(
   const pr = Number.isFinite(pixelRatio) && pixelRatio > 0 ? pixelRatio : 1;
   const widthPx = Math.max(0, maxX - minX);
   const heightPx = Math.max(0, maxY - minY);
-  const bboxAreaCss = (widthPx / pr) * (heightPx / pr);
-  if (!Number.isFinite(bboxAreaCss) || bboxAreaCss < THUNDERSTORM_HIDE_AREA_CSS_PX2) {
-    return {
-      tier: 'hidden',
-      bboxAreaCss: Number.isFinite(bboxAreaCss) ? bboxAreaCss : 0,
-      anchors: [],
-    };
-  }
 
   const pxPoly = new Polygon(rings);
-  if (!(pxPoly.getArea() > MIN_AREA_EPSILON)) {
-    return { tier: 'hidden', bboxAreaCss, anchors: [] };
+  const rawPolyAreaPx2 = Math.abs(pxPoly.getArea());
+  const polyAreaCss = rawPolyAreaPx2 / (pr * pr);
+  if (
+    !(rawPolyAreaPx2 > MIN_AREA_EPSILON) ||
+    !Number.isFinite(polyAreaCss) ||
+    polyAreaCss < THUNDERSTORM_HIDE_AREA_CSS_PX2
+  ) {
+    return {
+      tier: 'hidden',
+      bboxAreaCss: Number.isFinite(polyAreaCss) ? polyAreaCss : 0,
+      anchors: [],
+    };
   }
 
   const interior = pxPoly.getInteriorPoint().getCoordinates();
@@ -199,17 +201,17 @@ export function computeThunderstormAnchors(
     !Number.isFinite(interior[0]) ||
     !Number.isFinite(interior[1])
   ) {
-    return { tier: 'hidden', bboxAreaCss, anchors: [] };
+    return { tier: 'hidden', bboxAreaCss: polyAreaCss, anchors: [] };
   }
 
   const primary: Coordinate = [interior[0], interior[1]];
   if (!pxPoly.intersectsCoordinate(primary)) {
-    return { tier: 'hidden', bboxAreaCss, anchors: [] };
+    return { tier: 'hidden', bboxAreaCss: polyAreaCss, anchors: [] };
   }
 
   const anchors: Coordinate[] = [primary];
-  if (bboxAreaCss < THUNDERSTORM_LARGE_AREA_CSS_PX2) {
-    return { tier: 'medium', bboxAreaCss, anchors };
+  if (polyAreaCss < THUNDERSTORM_LARGE_AREA_CSS_PX2) {
+    return { tier: 'medium', bboxAreaCss: polyAreaCss, anchors };
   }
 
   const sizePx = positiveOr(iconSizeCss, 24) * pr;
@@ -235,7 +237,7 @@ export function computeThunderstormAnchors(
     }
   }
 
-  return { tier: 'large', bboxAreaCss, anchors };
+  return { tier: 'large', bboxAreaCss: polyAreaCss, anchors };
 }
 
 function drawClipPath(ctx: CanvasRenderingContext2D, rings: readonly Coordinate[][]): void {

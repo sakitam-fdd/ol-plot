@@ -1,4 +1,5 @@
 import type Feature from 'ol/Feature.js';
+import type Polygon from 'ol/geom/Polygon.js';
 import { getUserProjection, transform } from 'ol/proj.js';
 import type Plot from '../../src/base';
 import { cloneJsonValue } from '../../src/core/managedParams';
@@ -19,12 +20,16 @@ const BUILTIN_TYPE_ALIASES: Record<string, MeteorologicalType> = {
   jet_axis: 'JetAxis',
   streamline: 'Streamline',
   thunderstorm_area: 'ThunderstormArea',
+  weather_area: 'WeatherArea',
+  precipitation_area: 'PrecipitationArea',
 };
 
 const METEOROLOGICAL_PARAM_KEYS: ReadonlyArray<keyof MeteorologicalParams> = [
   'symbolSide',
   'flowDirection',
   'phase',
+  'hollow',
+  'frontActivity',
   'symbolSpacingPx',
   'symbolSizePx',
   'linePattern',
@@ -34,6 +39,13 @@ const METEOROLOGICAL_PARAM_KEYS: ReadonlyArray<keyof MeteorologicalParams> = [
   'showLabel',
   'color',
   'lineWidth',
+  'areaKind',
+  'patternKind',
+  'borderStyle',
+  'patternSpacingPx',
+  'patternAngleDeg',
+  'symbolId',
+  'fillOpacity',
   'analysisTime',
   'validTime',
   'status',
@@ -338,6 +350,7 @@ export function importMeteorologicalGeoJSON(
   const dataProjection = options?.dataProjection || 'EPSG:4326';
   const seenIds = new Set<string>();
   const serialized: PlotSerializedFeature[] = [];
+  const polygonHolesByIndex: Array<Coordinate[][] | undefined> = [];
 
   for (let i = 0; i < fc.features.length; i += 1) {
     const item = fc.features[i];
@@ -347,7 +360,8 @@ export function importMeteorologicalGeoJSON(
     const rawProps = isPlainRecord(item.properties) ? item.properties : {};
     const { rawType, canonical } = resolveIncomingMeteorologicalType(rawProps.type, options?.typeAliases);
 
-    if (!plot.plotDraw.registry.get(canonical)) {
+    const shapeDef = plot.plotDraw.registry.get(canonical);
+    if (!shapeDef) {
       throw new Error(`Meteorological type "${canonical}" is not registered`);
     }
 
@@ -359,9 +373,33 @@ export function importMeteorologicalGeoJSON(
       seenIds.add(idStr);
     }
 
-    const isPolygon = canonical === 'ThunderstormArea';
-    const minPts = isPolygon ? 3 : 2;
+    const isPolygon = shapeDef.geometry === 'Polygon';
+    const minPts = typeof shapeDef.minPoints === 'number' && shapeDef.minPoints > 0 ? shapeDef.minPoints : isPolygon ? 3 : 2;
     let controlPoints: Coordinate[];
+    let interiorHoles: Coordinate[][] | undefined;
+
+    if (isPolygon && item.geometry.type === 'Polygon' && Array.isArray(item.geometry.coordinates)) {
+      const rawRings = item.geometry.coordinates as unknown[];
+      if (rawRings.length > 1) {
+        const holes: Coordinate[][] = [];
+        for (let r = 1; r < rawRings.length; r += 1) {
+          const rawHole = rawRings[r];
+          if (!Array.isArray(rawHole) || rawHole.length < 3) continue;
+          const convertedHole = rawHole.map((pt) => convertCoordinate(pt, dataProjection, featureProjection));
+          const first = convertedHole[0];
+          const last = convertedHole[convertedHole.length - 1];
+          if (Math.hypot(last[0] - first[0], last[1] - first[1]) > 1e-9) {
+            convertedHole.push([first[0], first[1]]);
+          }
+          if (convertedHole.length >= 4) {
+            holes.push(convertedHole);
+          }
+        }
+        if (holes.length > 0) {
+          interiorHoles = holes;
+        }
+      }
+    }
 
     if (Array.isArray(rawProps.controlPoints) && rawProps.controlPoints.length > 0) {
       controlPoints = rawProps.controlPoints.map((pt) => convertCoordinate(pt, dataProjection, featureProjection));
@@ -370,11 +408,11 @@ export function importMeteorologicalGeoJSON(
       }
     } else if (isPolygon) {
       if (item.geometry.type !== 'Polygon' || !Array.isArray(item.geometry.coordinates)) {
-        throw new Error('ThunderstormArea requires Polygon geometry or controlPoints');
+        throw new Error(`${canonical} requires Polygon geometry or controlPoints`);
       }
       const rawRing = (item.geometry.coordinates as unknown[])[0];
       if (!Array.isArray(rawRing) || rawRing.length < 3) {
-        throw new Error('Invalid ThunderstormArea polygon coordinates');
+        throw new Error(`Invalid ${canonical} polygon coordinates`);
       }
       const convertedRing = rawRing.map((pt) => convertCoordinate(pt, dataProjection, featureProjection));
       controlPoints = stripClosingRingPoint(convertedRing);
@@ -399,12 +437,18 @@ export function importMeteorologicalGeoJSON(
       throw new Error(`Invalid meteorological plot geometry for ${canonical}`);
     }
 
+    const geometryCoords =
+      isPolygon && interiorHoles && interiorHoles.length > 0
+        ? [(shape.getCoordinates() as Coordinate[][])[0], ...interiorHoles]
+        : shape.getCoordinates();
+
+    polygonHolesByIndex.push(interiorHoles);
     serialized.push({
       type: 'Feature',
       id: item.id,
       geometry: {
         type: shape.getType(),
-        coordinates: shape.getCoordinates(),
+        coordinates: geometryCoords,
       },
       properties: {
         type: canonical,
@@ -425,6 +469,18 @@ export function importMeteorologicalGeoJSON(
   try {
     plot.history.transaction(() => {
       plot.plotUtils.addFeatures(serialized);
+      for (let i = 0; i < imported.length; i += 1) {
+        const holes = polygonHolesByIndex[i];
+        if (!holes || holes.length === 0) continue;
+        const geom = imported[i].getGeometry();
+        if (geom && geom.getType() === 'Polygon') {
+          const poly = geom as Polygon;
+          const rings = poly.getCoordinates();
+          if (Array.isArray(rings) && rings.length >= 1) {
+            poly.setCoordinates([rings[0], ...holes]);
+          }
+        }
+      }
     });
   } finally {
     plot.store.un('change', onStoreChange as any);

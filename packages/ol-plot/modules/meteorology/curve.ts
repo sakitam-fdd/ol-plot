@@ -11,6 +11,12 @@ const CATMULL_ROM_ALPHA = 0.5;
 export interface CatmullRomOptions {
   stepsPerSegment?: number;
   maxVertices?: number;
+  /**
+   * Unwrap consecutive longitudes across the ±180° antimeridian before spline interpolation.
+   * Defaults to auto-detection for EPSG:4326 lon/lat inputs (`|lon| <= 180`, `|lat| <= 90`)
+   * with a consecutive jump > 180°. Pass `true` to force or `false` to disable.
+   */
+  unwrapLongitude?: boolean;
 }
 
 export interface SelfIntersectionHit {
@@ -46,6 +52,42 @@ function sanitizeControlPoints(points: readonly Coordinate[], closed: boolean): 
     }
   }
   return cleaned;
+}
+
+function shouldAutoUnwrapLongitude(points: readonly Coordinate[]): boolean {
+  if (points.length < 2) return false;
+  let hasAntimeridianJump = false;
+  for (let i = 0; i < points.length; i += 1) {
+    const [x, y] = points[i];
+    if (Math.abs(x) > 180 || Math.abs(y) > 90) {
+      return false;
+    }
+    if (i > 0) {
+      const prevX = points[i - 1][0];
+      if (Math.abs(x - prevX) > 180 && prevX * x < 0) {
+        hasAntimeridianJump = true;
+      }
+    }
+  }
+  return hasAntimeridianJump;
+}
+
+function unwrapConsecutiveLongitudes(points: readonly Coordinate[], mode?: boolean): Coordinate[] {
+  if (points.length < 2 || mode === false) {
+    return points.map((pt) => [pt[0], pt[1]]);
+  }
+  if (mode !== true && !shouldAutoUnwrapLongitude(points)) {
+    return points.map((pt) => [pt[0], pt[1]]);
+  }
+  const unwrapped: Coordinate[] = [[points[0][0], points[0][1]]];
+  let prevLon = points[0][0];
+  for (let i = 1; i < points.length; i += 1) {
+    let lon = points[i][0];
+    lon += Math.round((prevLon - lon) / 360) * 360;
+    prevLon = lon;
+    unwrapped.push([lon, points[i][1]]);
+  }
+  return unwrapped;
 }
 
 function lerpPoint(a: Coordinate, b: Coordinate, t: number): Coordinate {
@@ -114,7 +156,8 @@ export function generateCentripetalCatmullRomOpen(
   points: readonly Coordinate[],
   options?: CatmullRomOptions,
 ): Coordinate[] {
-  const controls = sanitizeControlPoints(points, false);
+  const sanitized = sanitizeControlPoints(points, false);
+  const controls = unwrapConsecutiveLongitudes(sanitized, options?.unwrapLongitude);
   const count = controls.length;
   if (count < 2) return [];
   if (count === 2) {
@@ -155,7 +198,8 @@ export function generateCentripetalCatmullRomClosed(
   points: readonly Coordinate[],
   options?: CatmullRomOptions,
 ): Coordinate[] {
-  const controls = sanitizeControlPoints(points, true);
+  const sanitized = sanitizeControlPoints(points, true);
+  const controls = unwrapConsecutiveLongitudes(sanitized, options?.unwrapLongitude);
   const count = controls.length;
   if (count < 2) return [];
   if (count === 2) {

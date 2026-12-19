@@ -101,7 +101,7 @@ describe('ol-plot/meteorology registration, capabilities and single-part guard (
         editableVertices: true,
         compound: false,
       });
-      if (type === 'ThunderstormArea') {
+      if (type === 'ThunderstormArea' || type === 'WeatherArea' || type === 'PrecipitationArea') {
         expect(def?.geometry).toBe('Polygon');
         expect(def?.minPoints).toBe(3);
       } else {

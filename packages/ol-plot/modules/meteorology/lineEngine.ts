@@ -2,7 +2,12 @@ import type { State as RenderState } from 'ol/render.js';
 import type { RenderFunction } from 'ol/style/Style.js';
 import type { Coordinate } from '../../src/types';
 import { resolveLineDash } from './theme';
-import type { MeteorologicalParams, MeteorologicalSymbolSide, MeteorologicalSymbolTheme } from './types';
+import type {
+  MeteorologicalFrontActivity,
+  MeteorologicalParams,
+  MeteorologicalSymbolSide,
+  MeteorologicalSymbolTheme,
+} from './types';
 import { positiveOr } from './utils';
 
 export type LineSymbolType =
@@ -20,7 +25,7 @@ export interface LineRenderers {
   hitDetectionRenderer: RenderFunction;
 }
 
-interface SampleFrame {
+export interface LineSampleFrame {
   cx: number;
   cy: number;
   theta: number;
@@ -32,8 +37,34 @@ interface SampleFrame {
   ry: number;
 }
 
+interface FrontToothPlacement {
+  s: number;
+  kind: 'triangle' | 'semicircle';
+  side: MeteorologicalSymbolSide;
+  color: string;
+  pStart: Coordinate;
+  pEnd: Coordinate;
+  midX: number;
+  midY: number;
+  chordLen: number;
+  chordTheta: number;
+  nx: number;
+  ny: number;
+  tipX: number;
+  tipY: number;
+}
+
 const MIN_SEG_EPSILON = 1e-6;
 const MIN_SPACING_WIDTH_FACTOR = 1.4;
+const MAX_FRONT_TURN_RAD = (55 * Math.PI) / 180;
+const MIN_TOOTH_TIP_DISTANCE_FACTOR = 0.85;
+
+function normalizeAngle(angle: number): number {
+  let a = angle;
+  while (a > Math.PI) a -= Math.PI * 2;
+  while (a < -Math.PI) a += Math.PI * 2;
+  return a;
+}
 
 function sanitizePart(raw: unknown): Coordinate[] {
   if (!Array.isArray(raw)) return [];
@@ -86,7 +117,7 @@ function unpackLineParts(pixelCoordinates: unknown, state: RenderState): Coordin
   return parts;
 }
 
-function buildCumulativeDistances(pts: readonly Coordinate[]): number[] {
+export function buildCumulativeDistances(pts: readonly Coordinate[]): number[] {
   const cum: number[] = [0];
   let total = 0;
   for (let i = 1; i < pts.length; i += 1) {
@@ -110,7 +141,11 @@ function findSegmentIndex(cumDist: readonly number[], distance: number): number 
   return lo;
 }
 
-function samplePointAtDistance(pts: readonly Coordinate[], cumDist: readonly number[], distance: number): Coordinate {
+export function samplePointAtDistance(
+  pts: readonly Coordinate[],
+  cumDist: readonly number[],
+  distance: number,
+): Coordinate {
   const total = cumDist[cumDist.length - 1];
   if (distance <= 0) return [pts[0][0], pts[0][1]];
   if (distance >= total) {
@@ -127,25 +162,28 @@ function samplePointAtDistance(pts: readonly Coordinate[], cumDist: readonly num
   return [a[0] + (b[0] - a[0]) * ratio, a[1] + (b[1] - a[1]) * ratio];
 }
 
-function slicePolyline(
+/** Slice a polyline to the sub-path spanning [startDistance, endDistance] in polyline arc-length units. */
+export function slicePolylineByArcLength(
   pts: readonly Coordinate[],
-  cumDist: readonly number[],
-  startS: number,
-  endS: number,
+  startDistance: number,
+  endDistance: number,
+  cumDist?: readonly number[],
 ): Coordinate[] {
-  const total = cumDist[cumDist.length - 1];
-  const clampedStart = Math.max(0, startS);
-  const clampedEnd = Math.min(total, endS);
+  if (!Array.isArray(pts) || pts.length < 2) return [];
+  const distances = cumDist && cumDist.length === pts.length ? cumDist : buildCumulativeDistances(pts);
+  const total = distances[distances.length - 1];
+  const clampedStart = Math.max(0, startDistance);
+  const clampedEnd = Math.min(total, endDistance);
   if (clampedEnd <= clampedStart + MIN_SEG_EPSILON) return [];
 
-  const result: Coordinate[] = [samplePointAtDistance(pts, cumDist, clampedStart)];
+  const result: Coordinate[] = [samplePointAtDistance(pts, distances, clampedStart)];
   for (let i = 1; i < pts.length - 1; i += 1) {
-    const d = cumDist[i];
+    const d = distances[i];
     if (d > clampedStart + MIN_SEG_EPSILON && d < clampedEnd - MIN_SEG_EPSILON) {
       result.push([pts[i][0], pts[i][1]]);
     }
   }
-  result.push(samplePointAtDistance(pts, cumDist, clampedEnd));
+  result.push(samplePointAtDistance(pts, distances, clampedEnd));
   return result;
 }
 
@@ -154,7 +192,7 @@ function sampleFrameAtDistance(
   cumDist: readonly number[],
   distance: number,
   halfWindowPx: number,
-): SampleFrame {
+): LineSampleFrame {
   const total = cumDist[cumDist.length - 1];
   const center = samplePointAtDistance(pts, cumDist, distance);
   const halfWin = Math.max(1, halfWindowPx);
@@ -194,6 +232,22 @@ function sampleFrameAtDistance(
     rx: -lx,
     ry: -ly,
   };
+}
+
+/**
+ * Sample the position, unit tangent, and screen left/right normals along a polyline at a given arc length.
+ * Returns `null` when the polyline has fewer than 2 valid points or zero total length.
+ */
+export function sampleLineFrameAtDistance(
+  pts: readonly Coordinate[],
+  distance: number,
+  halfWindowPx = 6,
+  cumDist?: readonly number[],
+): LineSampleFrame | null {
+  if (!Array.isArray(pts) || pts.length < 2) return null;
+  const distances = cumDist && cumDist.length === pts.length ? cumDist : buildCumulativeDistances(pts);
+  if (distances[distances.length - 1] <= MIN_SEG_EPSILON) return null;
+  return sampleFrameAtDistance(pts, distances, distance, halfWindowPx);
 }
 
 function computeSymbolCenters(
@@ -251,53 +305,176 @@ function strokePolyline(
   ctx.stroke();
 }
 
-function drawSolidTriangle(
-  ctx: CanvasRenderingContext2D,
-  frame: SampleFrame,
-  side: MeteorologicalSymbolSide,
-  baseWidthPx: number,
-  heightPx: number,
-  color: string,
-): void {
-  const halfBase = baseWidthPx / 2;
-  const nx = side === 'left' ? frame.lx : frame.rx;
-  const ny = side === 'left' ? frame.ly : frame.ry;
-
-  const b1x = frame.cx - frame.tx * halfBase;
-  const b1y = frame.cy - frame.ty * halfBase;
-  const tipX = frame.cx + nx * heightPx;
-  const tipY = frame.cy + ny * heightPx;
-  const b2x = frame.cx + frame.tx * halfBase;
-  const b2y = frame.cy + frame.ty * halfBase;
-
-  ctx.beginPath();
-  ctx.moveTo(b1x, b1y);
-  ctx.lineTo(tipX, tipY);
-  ctx.lineTo(b2x, b2y);
-  ctx.closePath();
-  ctx.fillStyle = color;
-  ctx.fill();
+function resolveFrontSpineStyle(
+  frontActivity: MeteorologicalFrontActivity,
+  baseLineWidthPx: number,
+  baseDashPx: readonly number[] | undefined,
+  pixelRatio: number,
+): { lineWidthPx: number; dashPx: number[] | undefined } {
+  if (frontActivity === 'frontogenesis') {
+    return {
+      lineWidthPx: baseLineWidthPx * 1.15,
+      dashPx: baseDashPx ? baseDashPx.slice() : [14 * pixelRatio, 6 * pixelRatio, 2.5 * pixelRatio, 6 * pixelRatio],
+    };
+  }
+  if (frontActivity === 'frontolysis') {
+    return {
+      lineWidthPx: Math.max(1.5 * pixelRatio, baseLineWidthPx * 0.85),
+      dashPx: baseDashPx ? baseDashPx.slice() : [10 * pixelRatio, 10 * pixelRatio],
+    };
+  }
+  return {
+    lineWidthPx: baseLineWidthPx,
+    dashPx: baseDashPx ? baseDashPx.slice() : undefined,
+  };
 }
 
-function drawSolidSemicircle(
+function planFrontTeeth(
+  pts: readonly Coordinate[],
+  cumDist: readonly number[],
+  centers: readonly number[],
+  symbolWidthPx: number,
+  triangleHeightPx: number,
+  specForIndex: (acceptedIdx: number) => {
+    kind: 'triangle' | 'semicircle';
+    side: MeteorologicalSymbolSide;
+    color: string;
+  },
+): FrontToothPlacement[] {
+  const totalLength = cumDist[cumDist.length - 1];
+  const halfBase = symbolWidthPx / 2;
+  const minTipDist = symbolWidthPx * MIN_TOOTH_TIP_DISTANCE_FACTOR;
+  const accepted: FrontToothPlacement[] = [];
+  const acceptedTipsBySide: Record<MeteorologicalSymbolSide, Coordinate[]> = {
+    left: [],
+    right: [],
+  };
+
+  for (let i = 0; i < centers.length; i += 1) {
+    const s = centers[i];
+    const sStart = Math.max(0, s - halfBase);
+    const sEnd = Math.min(totalLength, s + halfBase);
+    const pStart = samplePointAtDistance(pts, cumDist, sStart);
+    const pEnd = samplePointAtDistance(pts, cumDist, sEnd);
+    const cdx = pEnd[0] - pStart[0];
+    const cdy = pEnd[1] - pStart[1];
+    const chordLen = Math.hypot(cdx, cdy);
+    if (chordLen <= MIN_SEG_EPSILON || chordLen < symbolWidthPx * 0.45) {
+      continue;
+    }
+
+    const turnWindow = Math.max(1, halfBase * 0.5);
+    const frameBefore = sampleFrameAtDistance(pts, cumDist, sStart, turnWindow);
+    const frameAfter = sampleFrameAtDistance(pts, cumDist, sEnd, turnWindow);
+    const deltaTheta = Math.abs(normalizeAngle(frameAfter.theta - frameBefore.theta));
+    if (deltaTheta > MAX_FRONT_TURN_RAD) {
+      continue;
+    }
+
+    const spec = specForIndex(accepted.length);
+    const chordTheta = Math.atan2(cdy, cdx);
+    const tx = cdx / chordLen;
+    const ty = cdy / chordLen;
+    const lx = ty;
+    const ly = -tx;
+    const nx = spec.side === 'left' ? lx : -lx;
+    const ny = spec.side === 'left' ? ly : -ly;
+    const midX = (pStart[0] + pEnd[0]) / 2;
+    const midY = (pStart[1] + pEnd[1]) / 2;
+    const protrusion = spec.kind === 'triangle' ? triangleHeightPx : chordLen / 2;
+    const tipX = midX + nx * protrusion;
+    const tipY = midY + ny * protrusion;
+
+    const sideTips = acceptedTipsBySide[spec.side];
+    let collides = false;
+    const lookbackStart = Math.max(0, sideTips.length - 3);
+    for (let j = lookbackStart; j < sideTips.length; j += 1) {
+      if (Math.hypot(tipX - sideTips[j][0], tipY - sideTips[j][1]) < minTipDist) {
+        collides = true;
+        break;
+      }
+    }
+    if (collides) {
+      continue;
+    }
+
+    sideTips.push([tipX, tipY]);
+    accepted.push({
+      s,
+      kind: spec.kind,
+      side: spec.side,
+      color: spec.color,
+      pStart,
+      pEnd,
+      midX,
+      midY,
+      chordLen,
+      chordTheta,
+      nx,
+      ny,
+      tipX,
+      tipY,
+    });
+  }
+
+  return accepted;
+}
+
+function drawFrontTriangle(
   ctx: CanvasRenderingContext2D,
-  frame: SampleFrame,
-  side: MeteorologicalSymbolSide,
-  diameterPx: number,
-  color: string,
+  tooth: FrontToothPlacement,
+  hollow: boolean,
+  hollowStrokeWidthPx: number,
 ): void {
-  const radius = diameterPx / 2;
-  const anticlockwise = side === 'left';
   ctx.beginPath();
-  ctx.arc(frame.cx, frame.cy, radius, frame.theta, frame.theta + Math.PI, anticlockwise);
+  ctx.moveTo(tooth.pStart[0], tooth.pStart[1]);
+  ctx.lineTo(tooth.tipX, tooth.tipY);
+  ctx.lineTo(tooth.pEnd[0], tooth.pEnd[1]);
   ctx.closePath();
-  ctx.fillStyle = color;
-  ctx.fill();
+  if (hollow) {
+    if (typeof ctx.setLineDash === 'function') {
+      ctx.setLineDash([]);
+    }
+    ctx.strokeStyle = tooth.color;
+    ctx.lineWidth = hollowStrokeWidthPx;
+    ctx.lineJoin = 'round';
+    ctx.lineCap = 'round';
+    ctx.stroke();
+  } else {
+    ctx.fillStyle = tooth.color;
+    ctx.fill();
+  }
+}
+
+function drawFrontSemicircle(
+  ctx: CanvasRenderingContext2D,
+  tooth: FrontToothPlacement,
+  hollow: boolean,
+  hollowStrokeWidthPx: number,
+): void {
+  const radius = tooth.chordLen / 2;
+  const anticlockwise = tooth.side === 'left';
+  ctx.beginPath();
+  ctx.arc(tooth.midX, tooth.midY, radius, tooth.chordTheta, tooth.chordTheta + Math.PI, anticlockwise);
+  ctx.closePath();
+  if (hollow) {
+    if (typeof ctx.setLineDash === 'function') {
+      ctx.setLineDash([]);
+    }
+    ctx.strokeStyle = tooth.color;
+    ctx.lineWidth = hollowStrokeWidthPx;
+    ctx.lineJoin = 'round';
+    ctx.lineCap = 'round';
+    ctx.stroke();
+  } else {
+    ctx.fillStyle = tooth.color;
+    ctx.fill();
+  }
 }
 
 function drawCrossingTick(
   ctx: CanvasRenderingContext2D,
-  frame: SampleFrame,
+  frame: LineSampleFrame,
   halfLenPx: number,
   tickWidthPx: number,
   color: string,
@@ -313,6 +490,71 @@ function drawCrossingTick(
     ctx.setLineDash([]);
   }
   ctx.stroke();
+}
+
+function segmentIntersection(a: Coordinate, b: Coordinate, c: Coordinate, d: Coordinate): Coordinate | null {
+  const rX = b[0] - a[0];
+  const rY = b[1] - a[1];
+  const sX = d[0] - c[0];
+  const sY = d[1] - c[1];
+  const denom = rX * sY - rY * sX;
+  if (Math.abs(denom) <= 1e-9) return null;
+  const qpX = c[0] - a[0];
+  const qpY = c[1] - a[1];
+  const t = (qpX * sY - qpY * sX) / denom;
+  const u = (qpX * rY - qpY * rX) / denom;
+  if (t > 1e-6 && t < 1 - 1e-6 && u > 1e-6 && u < 1 - 1e-6) {
+    return [a[0] + t * rX, a[1] + t * rY];
+  }
+  return null;
+}
+
+function pruneRetrogradeLoops(rawOffset: readonly Coordinate[], sourcePts: readonly Coordinate[]): Coordinate[] {
+  if (rawOffset.length < 3) {
+    return rawOffset.map((p) => [p[0], p[1]]);
+  }
+
+  // First pass: splice local self-intersecting bow-tie loops produced on tight inner corners
+  const pruned: Coordinate[] = rawOffset.map((p) => [p[0], p[1]]);
+  let i = 0;
+  while (i < pruned.length - 3) {
+    const maxK = Math.min(pruned.length - 2, i + 24);
+    let spliced = false;
+    for (let k = maxK; k >= i + 2; k -= 1) {
+      const hit = segmentIntersection(pruned[i], pruned[i + 1], pruned[k], pruned[k + 1]);
+      if (hit) {
+        pruned.splice(i + 1, k - i, hit);
+        spliced = true;
+        break;
+      }
+    }
+    if (!spliced) {
+      i += 1;
+    }
+  }
+
+  // Second pass: collapse any remaining single-segment retrograde inversion if array lengths align
+  if (pruned.length === sourcePts.length && pruned.length >= 3) {
+    const cleaned: Coordinate[] = [pruned[0]];
+    for (let idx = 1; idx < pruned.length; idx += 1) {
+      const prev = cleaned[cleaned.length - 1];
+      const curr = pruned[idx];
+      const origDx = sourcePts[idx][0] - sourcePts[idx - 1][0];
+      const origDy = sourcePts[idx][1] - sourcePts[idx - 1][1];
+      const offDx = curr[0] - prev[0];
+      const offDy = curr[1] - prev[1];
+      if (Math.hypot(offDx, offDy) <= MIN_SEG_EPSILON) continue;
+      if (offDx * origDx + offDy * origDy < -MIN_SEG_EPSILON && idx < pruned.length - 1) {
+        // Replace retrograde step with midpoint collapse instead of folding backwards
+        cleaned[cleaned.length - 1] = [(prev[0] + curr[0]) / 2, (prev[1] + curr[1]) / 2];
+        continue;
+      }
+      cleaned.push(curr);
+    }
+    if (cleaned.length >= 2) return cleaned;
+  }
+
+  return pruned;
 }
 
 function offsetPolylineScreen(pts: readonly Coordinate[], offsetPx: number): Coordinate[] {
@@ -354,17 +596,17 @@ function offsetPolylineScreen(pts: readonly Coordinate[], offsetPx: number): Coo
         nx = avgX / avgLen;
         ny = avgY / avgLen;
         const dot = Math.max(0.5, nx * nPrev[0] + ny * nPrev[1]);
-        scale = Math.min(2, 1 / dot);
+        scale = Math.min(1.6, 1 / dot);
       }
     }
     result.push([pts[i][0] + nx * offsetPx * scale, pts[i][1] + ny * offsetPx * scale]);
   }
-  return result;
+  return pruneRetrogradeLoops(result, pts);
 }
 
 function drawConvergencePair(
   ctx: CanvasRenderingContext2D,
-  frame: SampleFrame,
+  frame: LineSampleFrame,
   arrowLenPx: number,
   shaftWidthPx: number,
   color: string,
@@ -405,7 +647,7 @@ function drawConvergencePair(
 
 function drawInlineFlowArrow(
   ctx: CanvasRenderingContext2D,
-  frame: SampleFrame,
+  frame: LineSampleFrame,
   arrowLenPx: number,
   halfWidthPx: number,
   flowDir: 1 | -1,
@@ -443,6 +685,11 @@ export function createLineSymbolRenderer(
   const endMarginCss = positiveOr(theme.endMarginPx, 14);
   const symbolSide: MeteorologicalSymbolSide = params.symbolSide === 'right' ? 'right' : 'left';
   const phase: 0 | 1 = params.phase === 1 ? 1 : 0;
+  const hollow = params.hollow === true;
+  const frontActivity: MeteorologicalFrontActivity =
+    params.frontActivity === 'frontogenesis' || params.frontActivity === 'frontolysis'
+      ? params.frontActivity
+      : 'normal';
   const flowDir: 1 | -1 = params.flowDirection === 'reverse' ? -1 : 1;
   const showConvergenceCue = params.showConvergenceCue !== false;
   const isDoubleDashedShear =
@@ -468,6 +715,8 @@ export function createLineSymbolRenderer(
     const endMarginPx = endMarginCss * pixelRatio;
     const dashPx = baseDashCss ? baseDashCss.map((d) => d * pixelRatio) : undefined;
     const halfWindowPx = symbolWidthPx / 2;
+    const hollowStrokeWidthPx = Math.max(1.5 * pixelRatio, lineWidthPx * 0.65);
+    const frontSpine = resolveFrontSpineStyle(frontActivity, lineWidthPx, dashPx, pixelRatio);
 
     ctx.save();
     try {
@@ -481,56 +730,72 @@ export function createLineSymbolRenderer(
 
         switch (type) {
           case 'ColdFront': {
-            strokePolyline(ctx, pts, primaryColor, lineWidthPx, 'round', 'round', dashPx);
-            for (let i = 0; i < centers.length; i += 1) {
-              const frame = sampleFrameAtDistance(pts, cumDist, centers[i], halfWindowPx);
-              drawSolidTriangle(ctx, frame, symbolSide, symbolWidthPx, triangleHeightPx, primaryColor);
+            strokePolyline(ctx, pts, primaryColor, frontSpine.lineWidthPx, 'round', 'round', frontSpine.dashPx);
+            const teeth = planFrontTeeth(pts, cumDist, centers, symbolWidthPx, triangleHeightPx, () => ({
+              kind: 'triangle',
+              side: symbolSide,
+              color: primaryColor,
+            }));
+            for (let i = 0; i < teeth.length; i += 1) {
+              drawFrontTriangle(ctx, teeth[i], hollow, hollowStrokeWidthPx);
             }
             break;
           }
           case 'WarmFront': {
-            strokePolyline(ctx, pts, primaryColor, lineWidthPx, 'round', 'round', dashPx);
-            for (let i = 0; i < centers.length; i += 1) {
-              const frame = sampleFrameAtDistance(pts, cumDist, centers[i], halfWindowPx);
-              drawSolidSemicircle(ctx, frame, symbolSide, symbolWidthPx, primaryColor);
+            strokePolyline(ctx, pts, primaryColor, frontSpine.lineWidthPx, 'round', 'round', frontSpine.dashPx);
+            const teeth = planFrontTeeth(pts, cumDist, centers, symbolWidthPx, triangleHeightPx, () => ({
+              kind: 'semicircle',
+              side: symbolSide,
+              color: primaryColor,
+            }));
+            for (let i = 0; i < teeth.length; i += 1) {
+              drawFrontSemicircle(ctx, teeth[i], hollow, hollowStrokeWidthPx);
             }
             break;
           }
           case 'StationaryFront': {
             const warmSide = symbolSide;
             const coldSide: MeteorologicalSymbolSide = warmSide === 'left' ? 'right' : 'left';
-            if (centers.length === 0) {
+            const teeth = planFrontTeeth(pts, cumDist, centers, symbolWidthPx, triangleHeightPx, (idx) => {
+              const isWarm = (idx + phase) % 2 === 0;
+              return {
+                kind: isWarm ? 'semicircle' : 'triangle',
+                side: isWarm ? warmSide : coldSide,
+                color: isWarm ? primaryColor : secondaryColor,
+              };
+            });
+            if (teeth.length === 0) {
               const fallbackColor = phase === 0 ? primaryColor : secondaryColor;
-              strokePolyline(ctx, pts, fallbackColor, lineWidthPx, 'butt', 'round', dashPx);
+              strokePolyline(ctx, pts, fallbackColor, frontSpine.lineWidthPx, 'butt', 'round', frontSpine.dashPx);
               break;
             }
-            for (let i = 0; i < centers.length; i += 1) {
-              const isWarm = (i + phase) % 2 === 0;
-              const segStart = i === 0 ? 0 : (centers[i - 1] + centers[i]) / 2;
-              const segEnd = i === centers.length - 1 ? totalLength : (centers[i] + centers[i + 1]) / 2;
-              const segPts = slicePolyline(pts, cumDist, segStart, segEnd);
-              strokePolyline(ctx, segPts, isWarm ? primaryColor : secondaryColor, lineWidthPx, 'butt', 'round', dashPx);
+            for (let i = 0; i < teeth.length; i += 1) {
+              const segStart = i === 0 ? 0 : (teeth[i - 1].s + teeth[i].s) / 2;
+              const segEnd = i === teeth.length - 1 ? totalLength : (teeth[i].s + teeth[i + 1].s) / 2;
+              const segPts = slicePolylineByArcLength(pts, segStart, segEnd, cumDist);
+              strokePolyline(ctx, segPts, teeth[i].color, frontSpine.lineWidthPx, 'butt', 'round', frontSpine.dashPx);
             }
-            for (let i = 0; i < centers.length; i += 1) {
-              const isWarm = (i + phase) % 2 === 0;
-              const frame = sampleFrameAtDistance(pts, cumDist, centers[i], halfWindowPx);
-              if (isWarm) {
-                drawSolidSemicircle(ctx, frame, warmSide, symbolWidthPx, primaryColor);
+            for (let i = 0; i < teeth.length; i += 1) {
+              if (teeth[i].kind === 'semicircle') {
+                drawFrontSemicircle(ctx, teeth[i], hollow, hollowStrokeWidthPx);
               } else {
-                drawSolidTriangle(ctx, frame, coldSide, symbolWidthPx, triangleHeightPx, secondaryColor);
+                drawFrontTriangle(ctx, teeth[i], hollow, hollowStrokeWidthPx);
               }
             }
             break;
           }
           case 'OccludedFront': {
-            strokePolyline(ctx, pts, primaryColor, lineWidthPx, 'round', 'round', dashPx);
-            for (let i = 0; i < centers.length; i += 1) {
-              const isSemicircle = (i + phase) % 2 === 0;
-              const frame = sampleFrameAtDistance(pts, cumDist, centers[i], halfWindowPx);
-              if (isSemicircle) {
-                drawSolidSemicircle(ctx, frame, symbolSide, symbolWidthPx, primaryColor);
+            strokePolyline(ctx, pts, primaryColor, frontSpine.lineWidthPx, 'round', 'round', frontSpine.dashPx);
+            const teeth = planFrontTeeth(pts, cumDist, centers, symbolWidthPx, triangleHeightPx, (idx) => ({
+              kind: (idx + phase) % 2 === 0 ? 'semicircle' : 'triangle',
+              side: symbolSide,
+              color: primaryColor,
+            }));
+            for (let i = 0; i < teeth.length; i += 1) {
+              if (teeth[i].kind === 'semicircle') {
+                drawFrontSemicircle(ctx, teeth[i], hollow, hollowStrokeWidthPx);
               } else {
-                drawSolidTriangle(ctx, frame, symbolSide, symbolWidthPx, triangleHeightPx, primaryColor);
+                drawFrontTriangle(ctx, teeth[i], hollow, hollowStrokeWidthPx);
               }
             }
             break;
@@ -588,10 +853,14 @@ export function createLineSymbolRenderer(
   };
 }
 
-/** Simplified wide-stroke hitDetectionRenderer avoiding symbol layout during pointermove/hit-testing. */
-export function createLineHitDetectionRenderer(lineWidthCss: number): RenderFunction {
+/**
+ * Simplified wide-stroke hitDetectionRenderer avoiding symbol layout during pointermove/hit-testing.
+ * Automatically widens the hit band to cover protruding front teeth and bilateral arrows when symbolSizeCss is given.
+ */
+export function createLineHitDetectionRenderer(lineWidthCss: number, symbolSizeCss = 0): RenderFunction {
   const safeWidthCss = positiveOr(lineWidthCss, 4);
-  const hitWidthCss = Math.max(14, safeWidthCss + 10);
+  const safeSymbolCss = Number.isFinite(symbolSizeCss) && symbolSizeCss > 0 ? symbolSizeCss : 0;
+  const hitWidthCss = Math.max(14, safeWidthCss + 10, safeSymbolCss * 2 + safeWidthCss);
 
   return (pixelCoordinates, state) => {
     const ctx = state.context;
@@ -619,8 +888,9 @@ export function createMeteorologicalLineRenderers(
   theme: MeteorologicalSymbolTheme,
 ): LineRenderers {
   const effectiveWidthCss = positiveOr(params.lineWidth, theme.lineWidth);
+  const effectiveSymbolSizeCss = positiveOr(params.symbolSizePx, theme.symbolSizePx ?? 0);
   return {
     renderer: createLineSymbolRenderer(type, params, theme),
-    hitDetectionRenderer: createLineHitDetectionRenderer(effectiveWidthCss),
+    hitDetectionRenderer: createLineHitDetectionRenderer(effectiveWidthCss, effectiveSymbolSizeCss),
   };
 }

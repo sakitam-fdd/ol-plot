@@ -35,7 +35,7 @@ import {
 } from '../../modules/meteorology/thunderstorm';
 
 describe('meteorology types and theme', () => {
-  test('defines all 12 canonical PascalCase meteorological types', () => {
+  test('defines all 14 canonical PascalCase meteorological types', () => {
     expect(METEOROLOGICAL_TYPES).toEqual([
       'ColdFront',
       'WarmFront',
@@ -49,6 +49,8 @@ describe('meteorology types and theme', () => {
       'JetAxis',
       'Streamline',
       'ThunderstormArea',
+      'WeatherArea',
+      'PrecipitationArea',
     ]);
   });
 
@@ -1184,17 +1186,24 @@ describe('screen-space line symbol engine: shear, convergence, jet/streamline, a
       {},
       DEFAULT_METEOROLOGICAL_THEME.Streamline,
     );
+    // Streamline: lineWidth 3.2, symbolSizePx 12 -> Math.max(14, 13.2, 12*2 + 3.2) = 27.2 CSS px
+    const expectedStreamlineHitCss = Math.max(
+      14,
+      DEFAULT_METEOROLOGICAL_THEME.Streamline.lineWidth + 10,
+      (DEFAULT_METEOROLOGICAL_THEME.Streamline.symbolSizePx ?? 0) * 2 +
+        DEFAULT_METEOROLOGICAL_THEME.Streamline.lineWidth,
+    );
     const recThin1x = createRecordingContext();
     thinHit(coords, makeLineState(recThin1x.ctx, geom, 1));
     expect(recThin1x.saveCount).toBe(recThin1x.restoreCount);
     expect(recThin1x.ops).toHaveLength(1);
     expect(recThin1x.ops[0].op).toBe('stroke');
-    expect(recThin1x.ops[0].lineWidth).toBe(14);
+    expect(recThin1x.ops[0].lineWidth).toBeCloseTo(expectedStreamlineHitCss, 6);
     expect(recThin1x.ops[0].lineDash).toEqual([]);
 
     const recThin2x = createRecordingContext();
     thinHit(coords, makeLineState(recThin2x.ctx, geom, 2));
-    expect(recThin2x.ops[0].lineWidth).toBe(28);
+    expect(recThin2x.ops[0].lineWidth).toBeCloseTo(expectedStreamlineHitCss * 2, 6);
 
     const jetHit = createLineHitDetectionRenderer(8);
     const recJet = createRecordingContext();

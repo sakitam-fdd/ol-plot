@@ -11,15 +11,20 @@ export const METEOROLOGICAL_TYPES = [
   'JetAxis',
   'Streamline',
   'ThunderstormArea',
+  'WeatherArea',
+  'PrecipitationArea',
 ] as const;
 
 export const METEOROLOGICAL_FRONT_TYPES = ['ColdFront', 'WarmFront', 'StationaryFront', 'OccludedFront'] as const;
 
 export const METEOROLOGICAL_DIRECTIONAL_TYPES = ['JetAxis', 'Streamline'] as const;
 
+export const METEOROLOGICAL_AREA_TYPES = ['ThunderstormArea', 'WeatherArea', 'PrecipitationArea'] as const;
+
 export type MeteorologicalType = (typeof METEOROLOGICAL_TYPES)[number];
 export type MeteorologicalFrontType = (typeof METEOROLOGICAL_FRONT_TYPES)[number];
 export type MeteorologicalDirectionalType = (typeof METEOROLOGICAL_DIRECTIONAL_TYPES)[number];
+export type MeteorologicalAreaType = (typeof METEOROLOGICAL_AREA_TYPES)[number];
 export type MeteorologicalStatus = 'history' | 'live' | 'forecast' | 'amended';
 export type MeteorologicalLevelType = 'surface' | 'isobaric' | 'altitude';
 export type MeteorologicalLinePattern = 'solid' | 'dashed' | 'dash-dot' | 'dash-dot-dot' | 'double-dashed';
@@ -27,6 +32,10 @@ export type MeteorologicalSymbolSide = 'left' | 'right';
 export type MeteorologicalFlowDirection = 'forward' | 'reverse';
 export type MeteorologicalPhase = 0 | 1;
 export type MeteorologicalShearMode = 'ticks' | 'double-dashed';
+export type MeteorologicalFrontActivity = 'normal' | 'frontogenesis' | 'frontolysis';
+export type WeatherAreaKind = 'precipitation' | 'fog' | 'dust' | 'icing' | 'turbulence' | 'convective';
+export type WeatherAreaPatternKind = 'solid' | 'hatch' | 'crosshatch' | 'dots' | 'horizontal-bars' | 'anchored-symbol';
+export type WeatherAreaBorderStyle = 'solid' | 'dashed' | 'scalloped';
 
 export interface MeteorologicalParams {
   // Rendering control parameters
@@ -36,6 +45,10 @@ export interface MeteorologicalParams {
   flowDirection?: MeteorologicalFlowDirection;
   /** Only for StationaryFront / OccludedFront: 0 = semicircle first, 1 = triangle first */
   phase?: MeteorologicalPhase;
+  /** Only for 4 fronts: unfilled stroked triangles/semicircles for upper-air fronts */
+  hollow?: boolean;
+  /** Only for 4 fronts: strengthening (frontogenesis) or weakening (frontolysis) spine style */
+  frontActivity?: MeteorologicalFrontActivity;
   symbolSpacingPx?: number;
   symbolSizePx?: number;
   linePattern?: MeteorologicalLinePattern;
@@ -46,6 +59,15 @@ export interface MeteorologicalParams {
   showLabel?: boolean;
   color?: string;
   lineWidth?: number;
+
+  // WeatherArea / PrecipitationArea parameters
+  areaKind?: WeatherAreaKind;
+  patternKind?: WeatherAreaPatternKind;
+  borderStyle?: WeatherAreaBorderStyle;
+  patternSpacingPx?: number;
+  patternAngleDeg?: number;
+  symbolId?: string;
+  fillOpacity?: number;
 
   // Meteorological business parameters
   analysisTime?: string;
@@ -69,6 +91,7 @@ export interface MeteorologicalSymbolTheme {
   color: string;
   secondaryColor?: string;
   fillColor?: string;
+  fillOpacity?: number;
   lineWidth: number;
   lineDash?: number[];
   symbolSpacingPx?: number;
@@ -79,6 +102,12 @@ export interface MeteorologicalSymbolTheme {
   shearMode?: MeteorologicalShearMode;
   /** Half-offset in CSS px from centerline in double-dashed mode (default 2.5) */
   doubleDashOffsetPx?: number;
+  /** WeatherArea default pattern & border styling */
+  patternKind?: WeatherAreaPatternKind;
+  borderStyle?: WeatherAreaBorderStyle;
+  patternSpacingPx?: number;
+  patternAngleDeg?: number;
+  symbolId?: string;
   labelColor?: string;
   labelHaloColor?: string;
   labelBackgroundColor?: string;

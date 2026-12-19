@@ -11,6 +11,7 @@ import type Plot from '../src/base';
 import type { ShapeRegistry } from '../src/core/shapes';
 import type { Coordinate, PlotShapeCapabilities, PlotShapeDefinition } from '../src/types';
 import {
+  type CatmullRomOptions,
   generateCentripetalCatmullRomClosed,
   generateCentripetalCatmullRomOpen,
   hasCurveSelfIntersection,
@@ -26,7 +27,26 @@ import {
   type MeteorologicalGeoJSONInputFeature,
   type MeteorologicalGeoJSONProperties,
 } from './meteorology/geojson';
-import { createMeteorologicalLineRenderers, type LineSymbolType } from './meteorology/lineEngine';
+import {
+  createLineHitDetectionRenderer,
+  createLineSymbolRenderer,
+  createMeteorologicalLineRenderers,
+  type LineRenderers,
+  type LineSampleFrame,
+  type LineSymbolType,
+  sampleLineFrameAtDistance,
+  slicePolylineByArcLength,
+} from './meteorology/lineEngine';
+import {
+  BUILTIN_WEATHER_SYMBOL_IDS,
+  getWeatherSymbol,
+  listWeatherSymbols,
+  registerWeatherSymbol,
+  unregisterWeatherSymbol,
+  type WeatherSymbolDefinition,
+  type WeatherSymbolPainter,
+  type WeatherSymbolSvgDefinition,
+} from './meteorology/symbolRegistry';
 import {
   DEFAULT_METEOROLOGICAL_THEME,
   METEOROLOGICAL_AREA_Z_INDEX,
@@ -37,11 +57,14 @@ import {
 } from './meteorology/theme';
 import { createThunderstormDecorationRenderers } from './meteorology/thunderstorm';
 import {
+  METEOROLOGICAL_AREA_TYPES,
   METEOROLOGICAL_DIRECTIONAL_TYPES,
   METEOROLOGICAL_FRONT_TYPES,
   METEOROLOGICAL_TYPES,
+  type MeteorologicalAreaType,
   type MeteorologicalDirectionalType,
   type MeteorologicalFlowDirection,
+  type MeteorologicalFrontActivity,
   type MeteorologicalFrontType,
   type MeteorologicalGeoJSONOptions,
   type MeteorologicalLevelType,
@@ -56,6 +79,9 @@ import {
   type MeteorologicalThemeOverrides,
   type MeteorologicalType,
   type RegisterMeteorologyOptions,
+  type WeatherAreaBorderStyle,
+  type WeatherAreaKind,
+  type WeatherAreaPatternKind,
 } from './meteorology/types';
 import {
   getFeaturePlotType,
@@ -65,25 +91,55 @@ import {
   positiveOr,
   readRawFeatureParams,
 } from './meteorology/utils';
+import {
+  type AreaPatternRendererOptions,
+  createAreaHitDetectionRenderer,
+  createAreaPatternRenderer,
+  createWeatherAreaRenderers,
+  WEATHER_AREA_KIND_PRESETS,
+  type WeatherAreaKindPreset,
+} from './meteorology/weatherArea';
 
 export {
+  BUILTIN_WEATHER_SYMBOL_IDS,
   DEFAULT_METEOROLOGICAL_THEME,
+  METEOROLOGICAL_AREA_TYPES,
   METEOROLOGICAL_AREA_Z_INDEX,
   METEOROLOGICAL_DIRECTIONAL_TYPES,
   METEOROLOGICAL_FRONT_TYPES,
   METEOROLOGICAL_LABEL_Z_INDEX,
   METEOROLOGICAL_LINE_Z_INDEX,
   METEOROLOGICAL_TYPES,
+  WEATHER_AREA_KIND_PRESETS,
+  createAreaHitDetectionRenderer,
+  createAreaPatternRenderer,
+  createLineHitDetectionRenderer,
+  createLineSymbolRenderer,
   exportMeteorologicalGeoJSON,
+  generateCentripetalCatmullRomClosed,
+  generateCentripetalCatmullRomOpen,
+  getWeatherSymbol,
   importMeteorologicalGeoJSON,
   isMeteorologicalGeoJSON,
   isMeteorologicalType,
+  listWeatherSymbols,
   mergeMeteorologicalTheme,
+  registerWeatherSymbol,
+  sampleLineFrameAtDistance,
+  slicePolylineByArcLength,
+  unregisterWeatherSymbol,
 };
 
 export type {
+  AreaPatternRendererOptions,
+  CatmullRomOptions,
+  LineRenderers,
+  LineSampleFrame,
+  LineSymbolType,
+  MeteorologicalAreaType,
   MeteorologicalDirectionalType,
   MeteorologicalFlowDirection,
+  MeteorologicalFrontActivity,
   MeteorologicalFrontType,
   MeteorologicalGeoJSONFeature,
   MeteorologicalGeoJSONFeatureCollection,
@@ -104,6 +160,13 @@ export type {
   MeteorologicalThemeOverrides,
   MeteorologicalType,
   RegisterMeteorologyOptions,
+  WeatherAreaBorderStyle,
+  WeatherAreaKind,
+  WeatherAreaKindPreset,
+  WeatherAreaPatternKind,
+  WeatherSymbolDefinition,
+  WeatherSymbolPainter,
+  WeatherSymbolSvgDefinition,
 };
 
 const METEOROLOGICAL_FRONT_SET = new Set<string>(METEOROLOGICAL_FRONT_TYPES);
@@ -117,7 +180,7 @@ const METEOROLOGICAL_CAPABILITIES: PlotShapeCapabilities = {
   compound: false,
 };
 
-type MeteorologicalRenderKind = 'lineSymbol' | 'nativeStroke' | 'thunderstormArea';
+type MeteorologicalRenderKind = 'lineSymbol' | 'nativeStroke' | 'thunderstormArea' | 'weatherArea';
 type MeteorologicalLabelFormat = 'none' | 'valueLevel' | 'intensityValidTime';
 
 interface ShapeMetadata {
@@ -209,7 +272,7 @@ const SHAPE_METADATA: readonly ShapeMetadata[] = [
     geometry: 'LineString',
     minPoints: 2,
     renderKind: 'nativeStroke',
-    labelFormat: 'none',
+    labelFormat: 'intensityValidTime',
     defaultParams: {},
   },
   {
@@ -238,6 +301,41 @@ const SHAPE_METADATA: readonly ShapeMetadata[] = [
     renderKind: 'thunderstormArea',
     labelFormat: 'intensityValidTime',
     defaultParams: { showDecorations: true },
+  },
+  {
+    type: 'WeatherArea',
+    name: '天气区',
+    geometry: 'Polygon',
+    minPoints: 3,
+    renderKind: 'weatherArea',
+    labelFormat: 'intensityValidTime',
+    defaultParams: {
+      areaKind: 'precipitation',
+      patternKind: 'hatch',
+      borderStyle: 'solid',
+      patternSpacingPx: 14,
+      patternAngleDeg: 45,
+      fillOpacity: 0.22,
+      showDecorations: true,
+    },
+  },
+  {
+    type: 'PrecipitationArea',
+    name: '降水区',
+    geometry: 'Polygon',
+    minPoints: 3,
+    renderKind: 'weatherArea',
+    labelFormat: 'intensityValidTime',
+    defaultParams: {
+      areaKind: 'precipitation',
+      patternKind: 'hatch',
+      borderStyle: 'solid',
+      patternSpacingPx: 12,
+      patternAngleDeg: 45,
+      symbolId: 'rain',
+      fillOpacity: 0.22,
+      showDecorations: true,
+    },
   },
 ];
 
@@ -304,22 +402,15 @@ function formatMeteorologicalLabel(labelFormat: MeteorologicalLabelFormat, param
   return '';
 }
 
-function resolveLabelAnchor(feature: FeatureLike): Point | undefined {
+function pickPrimaryLineString(feature: FeatureLike): LineString | undefined {
   const geom = feature.getGeometry();
   if (!geom || typeof (geom as { getType?: () => string }).getType !== 'function') return undefined;
   const geomType = (geom as { getType: () => string }).getType();
-
   if (geomType === 'LineString') {
     const line = geom as LineString;
     const coords = line.getCoordinates();
-    if (!Array.isArray(coords) || coords.length < 2) return undefined;
-    const mid = line.getCoordinateAt(0.5);
-    if (Array.isArray(mid) && mid.length >= 2 && Number.isFinite(mid[0]) && Number.isFinite(mid[1])) {
-      return new Point([mid[0], mid[1]]);
-    }
-    return undefined;
+    return Array.isArray(coords) && coords.length >= 2 ? line : undefined;
   }
-
   if (geomType === 'MultiLineString') {
     const lines = (geom as MultiLineString).getLineStrings();
     let best: LineString | undefined;
@@ -331,8 +422,20 @@ function resolveLabelAnchor(feature: FeatureLike): Point | undefined {
         best = lines[i];
       }
     }
-    if (!best) return undefined;
-    const mid = best.getCoordinateAt(0.5);
+    return best;
+  }
+  return undefined;
+}
+
+function resolveLabelAnchor(feature: FeatureLike): Point | undefined {
+  const geom = feature.getGeometry();
+  if (!geom || typeof (geom as { getType?: () => string }).getType !== 'function') return undefined;
+  const geomType = (geom as { getType: () => string }).getType();
+
+  if (geomType === 'LineString' || geomType === 'MultiLineString') {
+    const line = pickPrimaryLineString(feature);
+    if (!line) return undefined;
+    const mid = line.getCoordinateAt(0.5);
     if (Array.isArray(mid) && mid.length >= 2 && Number.isFinite(mid[0]) && Number.isFinite(mid[1])) {
       return new Point([mid[0], mid[1]]);
     }
@@ -341,8 +444,28 @@ function resolveLabelAnchor(feature: FeatureLike): Point | undefined {
 
   if (geomType === 'Polygon') {
     const poly = geom as Polygon;
-    if (!(poly.getArea() > 0)) return undefined;
+    if (!(Math.abs(poly.getArea()) > 0)) return undefined;
     const interior = poly.getInteriorPoint();
+    const coords = interior.getCoordinates();
+    if (Array.isArray(coords) && coords.length >= 2 && Number.isFinite(coords[0]) && Number.isFinite(coords[1])) {
+      return new Point([coords[0], coords[1]]);
+    }
+    return undefined;
+  }
+
+  if (geomType === 'MultiPolygon') {
+    const polys = (geom as MultiPolygon).getPolygons();
+    let best: Polygon | undefined;
+    let bestArea = 0;
+    for (let i = 0; i < polys.length; i += 1) {
+      const area = Math.abs(polys[i].getArea());
+      if (Number.isFinite(area) && area > bestArea) {
+        bestArea = area;
+        best = polys[i];
+      }
+    }
+    if (!best) return undefined;
+    const interior = best.getInteriorPoint();
     const coords = interior.getCoordinates();
     if (Array.isArray(coords) && coords.length >= 2 && Number.isFinite(coords[0]) && Number.isFinite(coords[1])) {
       return new Point([coords[0], coords[1]]);
@@ -353,17 +476,88 @@ function resolveLabelAnchor(feature: FeatureLike): Point | undefined {
   return undefined;
 }
 
+function resolveLabelOffset(
+  type: MeteorologicalType,
+  feature: FeatureLike,
+  symbolTheme: MeteorologicalSymbolTheme,
+): { offsetX: number; offsetY: number } {
+  const baseOffsetY =
+    typeof symbolTheme.labelOffsetY === 'number' && Number.isFinite(symbolTheme.labelOffsetY)
+      ? symbolTheme.labelOffsetY
+      : 0;
+
+  if (type !== 'JetAxis' || baseOffsetY === 0) {
+    return { offsetX: 0, offsetY: baseOffsetY };
+  }
+
+  const line = pickPrimaryLineString(feature);
+  if (!line) {
+    return { offsetX: 0, offsetY: baseOffsetY };
+  }
+
+  const p1 = line.getCoordinateAt(0.45);
+  const p2 = line.getCoordinateAt(0.55);
+  if (
+    !Array.isArray(p1) ||
+    !Array.isArray(p2) ||
+    !Number.isFinite(p1[0]) ||
+    !Number.isFinite(p1[1]) ||
+    !Number.isFinite(p2[0]) ||
+    !Number.isFinite(p2[1])
+  ) {
+    return { offsetX: 0, offsetY: baseOffsetY };
+  }
+
+  // Convert map delta (+X east, +Y north) into screen tangent (+X right, +Y down)
+  const sdx = p2[0] - p1[0];
+  const sdy = -(p2[1] - p1[1]);
+  const len = Math.hypot(sdx, sdy);
+  if (len <= 1e-9) {
+    return { offsetX: 0, offsetY: baseOffsetY };
+  }
+
+  const tx = sdx / len;
+  const ty = sdy / len;
+  let nx = ty;
+  let ny = -tx;
+
+  // Canonicalize normal orientation: prefer above horizontal lines (ny < 0) and right of vertical lines (nx > 0)
+  if (Math.abs(ny) > 1e-6) {
+    if (ny > 0) {
+      nx = -nx;
+      ny = -ny;
+    }
+  } else if (nx < 0) {
+    nx = -nx;
+    ny = -ny;
+  }
+
+  const mag = Math.abs(baseOffsetY);
+  const sign = baseOffsetY < 0 ? 1 : -1;
+  const rawX = nx * mag * sign;
+  const rawY = ny * mag * sign;
+  const cleanX = Math.abs(rawX) < 1e-6 ? 0 : Math.round(rawX * 100) / 100;
+  const cleanY = Math.abs(rawY) < 1e-6 ? 0 : Math.round(rawY * 100) / 100;
+  return { offsetX: cleanX, offsetY: cleanY };
+}
+
 function createLabelStyle(
   type: MeteorologicalType,
   labelText: string,
   anchor: Point,
   symbolTheme: MeteorologicalSymbolTheme,
+  feature: FeatureLike,
+  params: MeteorologicalParams,
 ): Style {
   const hasBox = Boolean(symbolTheme.labelBackgroundColor || symbolTheme.labelBorderColor);
-  const offsetY =
-    typeof symbolTheme.labelOffsetY === 'number' && Number.isFinite(symbolTheme.labelOffsetY)
-      ? symbolTheme.labelOffsetY
-      : 0;
+  const { offsetX, offsetY } = resolveLabelOffset(type, feature, symbolTheme);
+  const kindPreset =
+    (type === 'WeatherArea' || type === 'PrecipitationArea') &&
+    params.areaKind &&
+    Object.prototype.hasOwnProperty.call(WEATHER_AREA_KIND_PRESETS, params.areaKind)
+      ? WEATHER_AREA_KIND_PRESETS[params.areaKind]
+      : undefined;
+  const labelColor = kindPreset && !nonEmptyString(params.color) ? kindPreset.labelColor : symbolTheme.labelColor || '#1e293b';
 
   return new Style({
     geometry: anchor,
@@ -374,8 +568,9 @@ function createLabelStyle(
       placement: 'point',
       rotateWithView: false,
       overflow: true,
+      offsetX,
       offsetY,
-      fill: new Fill({ color: symbolTheme.labelColor || '#1e293b' }),
+      fill: new Fill({ color: labelColor }),
       stroke: new Stroke({ color: symbolTheme.labelHaloColor || '#ffffff', width: 3 }),
       backgroundFill: symbolTheme.labelBackgroundColor
         ? new Fill({ color: symbolTheme.labelBackgroundColor })
@@ -397,7 +592,16 @@ function createMeteorologicalStyleFunction(
     const params = readEffectiveParams(feature, meta.defaultParams, initialParams);
     const styles: Style[] = [];
 
-    if (meta.renderKind === 'thunderstormArea') {
+    if (meta.renderKind === 'weatherArea') {
+      const { renderer, hitDetectionRenderer } = createWeatherAreaRenderers(params, symbolTheme);
+      styles.push(
+        new Style({
+          renderer,
+          hitDetectionRenderer,
+          zIndex: symbolTheme.zIndex,
+        }),
+      );
+    } else if (meta.renderKind === 'thunderstormArea') {
       const strokeColor = nonEmptyString(params.color) || symbolTheme.color;
       const strokeWidth = positiveOr(params.lineWidth, symbolTheme.lineWidth);
       const lineDash = resolveLineDash(params.linePattern, symbolTheme.lineDash);
@@ -466,7 +670,7 @@ function createMeteorologicalStyleFunction(
     if (labelText) {
       const anchor = resolveLabelAnchor(feature);
       if (anchor) {
-        styles.push(createLabelStyle(meta.type, labelText, anchor, symbolTheme));
+        styles.push(createLabelStyle(meta.type, labelText, anchor, symbolTheme, feature, params));
       }
     }
 
