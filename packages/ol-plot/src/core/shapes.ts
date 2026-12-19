@@ -1,4 +1,5 @@
 import { compoundShape, compoundTypes } from './compound';
+import { cloneParamsRecord, mergeShapeParams } from './managedParams';
 import * as Geometry from '../geometry';
 import { PlotTypes, type PlotTypesSource } from '../utils/PlotTypes';
 import type {
@@ -124,12 +125,15 @@ export class ShapeRegistry {
   resolveStyle(type: string, params: PlotFeatureParams = {}) {
     const def = this.definitions.get(type);
     if (def?.style) {
-      const merged: PlotFeatureParams = def.defaultParams
-        ? { ...params, params: { ...def.defaultParams, ...params.params } }
-        : params;
+      const mergedParams = mergeShapeParams(def.defaultParams, params.params);
+      const merged: PlotFeatureParams =
+        mergedParams !== undefined ? { ...params, params: mergedParams } : { ...params };
       return def.style(merged);
     }
-    return this.styles.get(type)?.(params);
+    const styleFactory = this.styles.get(type);
+    if (!styleFactory) return undefined;
+    const clonedParams = cloneParamsRecord(params.params);
+    return styleFactory(clonedParams !== undefined ? { ...params, params: clonedParams } : { ...params });
   }
 
   list() {
@@ -151,10 +155,13 @@ export class ShapeRegistry {
 
   create(type: string, points: Coordinate[], params: PlotFeatureParams) {
     const definition = this.definitions.get(type);
-    if (!definition) return createShape(type as PlotTypes, points, params);
-    const merged: PlotFeatureParams = definition.defaultParams
-      ? { ...params, params: { ...definition.defaultParams, ...params.params } }
-      : params;
+    if (!definition) {
+      const clonedParams = cloneParamsRecord(params?.params);
+      const safeParams = clonedParams !== undefined ? { ...params, params: clonedParams } : params;
+      return createShape(type as PlotTypes, points, safeParams);
+    }
+    const mergedParams = mergeShapeParams(definition.defaultParams, params?.params);
+    const merged: PlotFeatureParams = mergedParams !== undefined ? { ...params, params: mergedParams } : { ...params };
     const shape =
       definition.geometry === 'Point'
         ? new Geometry.Point([], [], merged)
@@ -168,7 +175,8 @@ export class ShapeRegistry {
     shape.set('minimumPoints', definition.minPoints);
     if (definition.capabilities) shape.set('capabilities', definition.capabilities);
     shape.generate = () => {
-      const coords = definition.generate(shape.getPoints(), merged, { projection: this.getProjection?.() });
+      const currentParams = (shape.get('params') as PlotFeatureParams | undefined) || merged;
+      const coords = definition.generate(shape.getPoints(), currentParams, { projection: this.getProjection?.() });
       if (shape instanceof Geometry.Point) {
         shape.setCoordinates(Array.isArray(coords) && typeof coords[0] === 'number' ? (coords as Coordinate) : []);
       } else if (shape instanceof Geometry.Polygon) {
