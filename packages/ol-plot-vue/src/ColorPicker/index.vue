@@ -187,12 +187,16 @@
     "
   >
     <!-- 颜色显示小方块 -->
-    <div
+    <button
+      type="button"
       class="colorBtn"
+      aria-label="选择颜色"
+      :aria-expanded="openStatus"
+      :disabled="disabled"
       :style="`background-color: ${showColor}`"
       @click="openPanel"
       :class="{ disabled: disabled }"
-    ></div>
+    ></button>
     <!-- 颜色色盘 -->
     <div class="box" :class="{ open: openStatus }">
       <div class="hd">
@@ -266,13 +270,22 @@
       padding: 0;
     }
     .colorBtn {
-      width: 15px;
-      height: 15px;
-      border: #1b9de8 1px solid;
-      padding: 2px;
+      display: block;
+      width: 28px;
+      height: 24px;
+      border: 1px solid #cbd5e1;
+      border-radius: 4px;
+      padding: 0;
+      cursor: pointer;
     }
-    .colorBtn.disabled {
-      cursor: no-drop;
+    .colorBtn:focus-visible {
+      outline: 2px solid #1b9de8;
+      outline-offset: 2px;
+    }
+    .colorBtn.disabled,
+    .colorBtn:disabled {
+      cursor: not-allowed;
+      opacity: 0.5;
     }
     .box {
       position: absolute;
