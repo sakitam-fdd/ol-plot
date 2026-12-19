@@ -394,15 +394,23 @@ export const getCurvePoints = (t: number, controlPoints: Point[]): Point[] => {
   if (rightControl) {
     normals.push(rightControl);
   }
+  const pushUnique = (pt: Point) => {
+    const prev = points[points.length - 1];
+    if (!prev || prev[0] !== pt[0] || prev[1] !== pt[1]) {
+      points.push(pt);
+    }
+  };
   for (let i = 0; i < controlPoints.length - 1; i++) {
     pnt1 = controlPoints[i];
     pnt2 = controlPoints[i + 1];
-    points.push(pnt1);
-    for (let j = 0; j < Constants.FITTING_COUNT; j++) {
-      const pnt = getCubicValue(j / Constants.FITTING_COUNT, pnt1, normals[i * 2], normals[i * 2 + 1], pnt2);
-      points.push(pnt);
+    if (i === 0) {
+      pushUnique(pnt1);
     }
-    points.push(pnt2);
+    for (let j = 1; j < Constants.FITTING_COUNT; j++) {
+      const pnt = getCubicValue(j / Constants.FITTING_COUNT, pnt1, normals[i * 2], normals[i * 2 + 1], pnt2);
+      pushUnique(pnt);
+    }
+    pushUnique(pnt2);
   }
   return points;
 };

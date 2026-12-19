@@ -93,7 +93,7 @@ export default defineConfig(({ command, mode }) => ({
   },
   test: {
     testTimeout: 50000,
-    // setupFiles: '../../vitest/setupTest.ts',
+    setupFiles: ['./src/__tests__/setup.ts'],
     coverage: {
       reporter: ['lcov', 'html'],
     },

@@ -73,7 +73,7 @@ const createVectorLayer = function (map, layerName, params) {
             params,
             layerType: 'vector',
             source: new VectorSource({
-              wrapX: false,
+              wrapX: Boolean(params?.wrapX),
             }),
             style: new Style({
               fill: new Fill({

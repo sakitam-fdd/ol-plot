@@ -6,6 +6,7 @@ import { Map } from 'ol';
 import { Polygon } from 'ol/geom';
 import { PlotTypes } from '@/utils/PlotTypes';
 import type { Point } from '@/utils/utils';
+import { createOrientedFrame, readShapeRotation } from '@/geometry/oriented';
 
 class RectFlag extends Polygon {
   type: PlotTypes;
@@ -62,10 +63,11 @@ class RectFlag extends Polygon {
       const startPoint = points[0];
       // 取最后一个
       const endPoint = points[points.length - 1];
-      const point1 = [endPoint[0], startPoint[1]];
-      const point2 = [endPoint[0], (startPoint[1] + endPoint[1]) / 2];
-      const point3 = [startPoint[0], (startPoint[1] + endPoint[1]) / 2];
-      const point4 = [startPoint[0], endPoint[1]];
+      const { du, dv, toWorld } = createOrientedFrame(startPoint, endPoint, readShapeRotation(this.get('params')));
+      const point1 = toWorld(du, 0);
+      const point2 = toWorld(du, dv / 2);
+      const point3 = toWorld(0, dv / 2);
+      const point4 = toWorld(0, dv);
       components = [startPoint, point1, point2, point3, point4, startPoint];
     }
     return components;

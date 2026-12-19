@@ -1,10 +1,12 @@
 import { Feature, Observable } from 'ol';
 import { PlotHistory } from './PlotHistory';
 import type Plot from '../base';
-import type { Coordinate, PlotFeatureParams } from '../types';
-import type { PlotTypesSource } from '../utils/PlotTypes';
+import type { Coordinate, PlotAnnotation, PlotFeatureParams } from '../types';
+import { PlotTypes, type PlotTypesSource } from '../utils/PlotTypes';
 import { getuuid } from '../utils/utils';
 import PlotEvent from './PlotEvent';
+import { annotationStyle } from './annotations';
+import { minimumPoints, validGeometry } from './shapes';
 import {
   cloneGeomEnvelope,
   cloneJsonValue,
@@ -14,6 +16,23 @@ import {
   syncFeatureShapeParams,
   valuesEqual,
 } from './managedParams';
+
+export interface PlotStoreChangeEvent extends PlotEvent {
+  action: 'create' | 'update' | 'delete';
+  feature: Feature;
+  ids: Array<string | number | undefined>;
+}
+
+export interface PlotStoreSelectionChangeEvent extends PlotEvent {
+  features: Feature[];
+}
+
+function geometryFamily(geomType: string | undefined): 'point' | 'line' | 'polygon' | null {
+  if (geomType === 'Point') return 'point';
+  if (geomType === 'LineString' || geomType === 'MultiLineString') return 'line';
+  if (geomType === 'Polygon' || geomType === 'MultiPolygon') return 'polygon';
+  return null;
+}
 
 interface Snapshot {
   feature: Feature;
@@ -27,10 +46,10 @@ interface Snapshot {
 function snapshot(feature: Feature): Snapshot {
   const rawProps = feature.getProperties();
   delete rawProps[feature.getGeometryName()];
-  const properties: Record<string, unknown> = { ...rawProps };
-  if (Object.prototype.hasOwnProperty.call(properties, 'params')) {
-    properties.params = cloneJsonValue(properties.params);
-  }
+  const properties: Record<string, unknown> = {};
+  Object.keys(rawProps).forEach((key) => {
+    properties[key] = cloneJsonValue(rawProps[key]);
+  });
   const geometry = feature.getGeometry() as PlotTypesSource;
   return {
     feature,
@@ -44,9 +63,29 @@ function snapshot(feature: Feature): Snapshot {
 
 /** A view of the SDK vector source. History stores only touched features. */
 export class PlotStore extends Observable {
+  declare on: Observable['on'] &
+    ((type: 'change', listener: (event: PlotStoreChangeEvent) => void) => import('ol/events').EventsKey) &
+    ((
+      type: 'selectionChange',
+      listener: (event: PlotStoreSelectionChangeEvent) => void,
+    ) => import('ol/events').EventsKey);
+
+  declare once: Observable['once'] &
+    ((type: 'change', listener: (event: PlotStoreChangeEvent) => void) => import('ol/events').EventsKey) &
+    ((
+      type: 'selectionChange',
+      listener: (event: PlotStoreSelectionChangeEvent) => void,
+    ) => import('ol/events').EventsKey);
+
+  declare un: Observable['un'] &
+    ((type: 'change', listener: (event: PlotStoreChangeEvent) => void) => void) &
+    ((type: 'selectionChange', listener: (event: PlotStoreSelectionChangeEvent) => void) => void);
+
   private selected = new Set<Feature>();
 
   private pending = new Map<Feature, Snapshot>();
+
+  private updateMergeKeys = new WeakMap<Feature, object>();
 
   readonly history: PlotHistory;
 
@@ -157,10 +196,10 @@ export class PlotStore extends Observable {
       if (key !== feature.getGeometryName() && !Object.prototype.hasOwnProperty.call(properties, key))
         feature.unset(key);
     });
-    const restoredProps: Record<string, unknown> = { ...properties };
-    if (Object.prototype.hasOwnProperty.call(restoredProps, 'params')) {
-      restoredProps.params = cloneJsonValue(restoredProps.params);
-    }
+    const restoredProps: Record<string, unknown> = {};
+    Object.keys(properties).forEach((key) => {
+      restoredProps[key] = cloneJsonValue(properties[key]);
+    });
     feature.setProperties(restoredProps);
     if (geomParams !== undefined) {
       geometry.set('params', cloneGeomEnvelope(geomParams));
@@ -172,7 +211,16 @@ export class PlotStore extends Observable {
     this.notify(feature, 'update');
   }
 
-  commit(feature: Feature) {
+  private getUpdateMergeKey(feature: Feature): object {
+    let key = this.updateMergeKeys.get(feature);
+    if (!key) {
+      key = {};
+      this.updateMergeKeys.set(feature, key);
+    }
+    return key;
+  }
+
+  commit(feature: Feature, mergeMs = 0) {
     const before = this.pending.get(feature);
     if (!before) return;
     this.pending.delete(feature);
@@ -184,32 +232,46 @@ export class PlotStore extends Observable {
       before.points.length === after.points.length &&
       before.points.every(([x, y], i) => after.points[i][0] === x && after.points[i][1] === y) &&
       Object.keys(before.properties).length === Object.keys(after.properties).length &&
-      Object.keys(before.properties).every((k) =>
-        k === 'params'
-          ? valuesEqual(before.properties[k], after.properties[k])
-          : before.properties[k] === after.properties[k],
-      )
+      Object.keys(before.properties).every((k) => valuesEqual(before.properties[k], after.properties[k]))
     )
       return;
-    this.history.record({ undo: () => this.restore(before), redo: () => this.restore(after) });
+    this.history.record(
+      { undo: () => this.restore(before), redo: () => this.restore(after) },
+      mergeMs > 0 ? this.getUpdateMergeKey(feature) : undefined,
+      mergeMs,
+    );
     this.notify(feature, 'update');
   }
 
-  update(id: string | number, properties: Record<string, unknown>) {
+  update(id: string | number, properties: Record<string, unknown>, mergeMs = 0) {
     const f = this.get(id);
     if (!f || (f.get('locked') && properties.locked !== false)) return false;
     if (Object.keys(properties).some((k) => ['geometry', 'isPlot', 'plotType', '__proto__'].includes(k))) return false;
     if (properties.locked && this.ctx.plotEdit.activePlot === f) this.ctx.plotEdit.deactivate();
     const hasParams = Object.prototype.hasOwnProperty.call(properties, 'params');
-    const nextProps: Record<string, unknown> = { ...properties };
+    const hasAnnotation = Object.prototype.hasOwnProperty.call(properties, 'annotation');
+    const nextProps: Record<string, unknown> = {};
+    Object.keys(properties).forEach((key) => {
+      if (key !== 'params') {
+        nextProps[key] = cloneJsonValue(properties[key]);
+      }
+    });
     const nextParams = hasParams ? cloneJsonValue(properties.params) : undefined;
     const g = f.getGeometry() as PlotTypesSource | undefined;
     const paramsChanged =
       hasParams && (!valuesEqual(f.get('params'), nextParams) || !valuesEqual(g?.get('params')?.params, nextParams));
-    if (hasParams) {
-      delete nextProps.params;
-    }
     this.begin(f);
+    if (hasAnnotation) {
+      const nextAnnotation = nextProps.annotation as PlotAnnotation | null | undefined;
+      delete nextProps.annotation;
+      if (nextAnnotation && typeof nextAnnotation === 'object') {
+        f.set('annotation', cloneJsonValue(nextAnnotation));
+        f.setStyle(annotationStyle(nextAnnotation));
+      } else {
+        f.unset('annotation');
+        f.setStyle(undefined);
+      }
+    }
     if (Object.keys(nextProps).length > 0) f.setProperties(nextProps);
     if (paramsChanged) {
       syncFeatureShapeParams(f, g, nextParams, true);
@@ -228,6 +290,71 @@ export class PlotStore extends Observable {
         f.changed();
       }
     }
+    this.commit(f, mergeMs);
+    return true;
+  }
+
+  /** Atomically switch a feature in place to a compatible built-in or registered plot type. */
+  changeType(id: string | number, nextType: string, paramPatch?: Record<string, unknown>): boolean {
+    const f = this.get(id);
+    if (!f || f.get('locked')) return false;
+    if (!nextType || nextType === PlotTypes.TEXTAREA || !this.ctx.plotDraw.registry.has(nextType)) return false;
+    const prevGeom = f.getGeometry() as PlotTypesSource | undefined;
+    if (!prevGeom || typeof prevGeom.getPoints !== 'function') return false;
+    const prevType = String(prevGeom.getPlotType?.() ?? f.get('plotType') ?? '');
+    const curParams = cloneParamsRecord(f.get('params') ?? prevGeom.get('params')?.params) ?? {};
+    const nextParams = paramPatch
+      ? { ...curParams, ...(cloneJsonValue(paramPatch) as Record<string, unknown>) }
+      : curParams;
+
+    if (nextType === prevType) {
+      if (!paramPatch) return true;
+      return this.update(id, { params: nextParams });
+    }
+
+    const points = prevGeom.getPoints().map(([x, y]): Coordinate => [x, y]);
+    const prevFamily = geometryFamily(prevGeom.getType?.());
+    let nextShape: PlotTypesSource | ReturnType<typeof this.ctx.plotDraw.registry.restore>;
+    try {
+      nextShape = this.ctx.plotDraw.registry.restore(nextType, points, {
+        params: Object.keys(nextParams).length ? nextParams : undefined,
+      });
+    } catch {
+      return false;
+    }
+    if (!nextShape) return false;
+    const nextFamily = geometryFamily(nextShape.getType?.());
+    if (!prevFamily || prevFamily !== nextFamily) return false;
+    if (points.length < minimumPoints(nextShape)) return false;
+    if ('fixPointCount' in nextShape && nextShape.fixPointCount && points.length > nextShape.fixPointCount) {
+      return false;
+    }
+    if (!validGeometry(nextShape)) return false;
+    const def = this.ctx.plotDraw.registry.get(nextType);
+    if (def?.validate?.(points, { params: nextParams }) === false) return false;
+
+    this.begin(f);
+    f.setGeometry(nextShape as any);
+    f.set('plotType', nextType);
+    const shapeMerged = syncFeatureShapeParams(
+      f,
+      nextShape,
+      Object.keys(nextParams).length ? nextParams : undefined,
+      true,
+    );
+    const resolvedStyle = this.ctx.plotDraw.registry.resolveStyle(nextType, {
+      params: cloneParamsRecord(shapeMerged),
+    });
+    if (resolvedStyle) {
+      f.set('managedStyle', true);
+      f.unset('markerManagedStyle');
+      f.setStyle(resolvedStyle);
+    } else if (isManagedStyle(f)) {
+      f.unset('managedStyle');
+      f.unset('markerManagedStyle');
+      f.setStyle(undefined);
+    }
+    f.changed();
     this.commit(f);
     return true;
   }
@@ -249,11 +376,18 @@ export class PlotStore extends Observable {
     );
     if (!shape) return undefined;
     const copy = new Feature(shape);
-    const copyProps: Record<string, unknown> = { ...properties };
-    delete copyProps.params;
+    const copyProps: Record<string, unknown> = {};
+    Object.keys(properties).forEach((key) => {
+      if (key !== 'params') {
+        copyProps[key] = cloneJsonValue(properties[key]);
+      }
+    });
     copy.setProperties(copyProps);
     const shapeMergedParams = syncFeatureShapeParams(copy, shape, rawParams);
-    if (isManagedStyle(copy)) {
+    const annotation = copy.get('annotation') as PlotAnnotation | undefined;
+    if (annotation && typeof annotation === 'object') {
+      copy.setStyle(annotationStyle(cloneJsonValue(annotation)));
+    } else if (isManagedStyle(copy)) {
       const resolved = this.ctx.plotDraw.registry.resolveStyle(plotType, {
         params: cloneParamsRecord(shapeMergedParams),
       });

@@ -4,6 +4,7 @@ import { fromUserCoordinate } from 'ol/proj';
 import type { Point } from '@/utils/utils';
 import type { PlotControlPointStyle } from '../types';
 import type { MapInteractionLease } from './InteractionLease';
+import { getControlPointMidpoints } from './compound';
 import { editableVertices } from './shapes';
 
 export const DEFAULT_CONTROL_POINT_STYLE: Required<PlotControlPointStyle> = {
@@ -42,7 +43,7 @@ export interface CanvasEditHost {
 
 type HitTarget =
   | { kind: 'vertex'; index: number; pixel: [number, number] }
-  | { kind: 'midpoint'; index: number; coordinate: Point; pixel: [number, number] }
+  | { kind: 'midpoint'; index: number; insertIndex: number; coordinate: Point; pixel: [number, number] }
   | { kind: 'body' }
   | null;
 
@@ -51,6 +52,7 @@ interface DragSequence {
   pointerId?: number;
   vertexIndex?: number;
   midpointIndex?: number;
+  midpointInsertIndex?: number;
   midpointCoord?: Point;
   startPixel: [number, number];
   startCoordinate: Point;
@@ -95,22 +97,12 @@ function resolveStyle(overrides?: PlotControlPointStyle): Required<PlotControlPo
   };
 }
 
-function getMidpoints(points: Point[], geometry: any): Array<{ index: number; coordinate: Point }> {
+function getMidpoints(
+  points: Point[],
+  geometry: any,
+): Array<{ index: number; insertIndex: number; coordinate: Point }> {
   if (!geometry || !editableVertices(geometry) || points.length < 2) return [];
-  const closed = geometry.getType?.() === 'Polygon';
-  const result: Array<{ index: number; coordinate: Point }> = [];
-  for (let i = 0; i < points.length; i += 1) {
-    if (!closed && i === points.length - 1) break;
-    const a = points[i];
-    const b = points[(i + 1) % points.length];
-    if (a && b) {
-      result.push({
-        index: i,
-        coordinate: [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2],
-      });
-    }
-  }
-  return result;
+  return getControlPointMidpoints(points, geometry);
 }
 
 export class CanvasControlPointRenderer {
@@ -290,9 +282,14 @@ export class CanvasControlPointRenderer {
     if (!geometry) return null;
 
     const style = resolveStyle(this.host.getStyle());
-    const isCoarse = pointerType === 'touch' || pointerType === 'pen';
-    const vertexTol = isCoarse ? 18 : Math.max(9, style.radius + 4);
-    const midpointTol = isCoarse ? 18 : Math.max(11, style.midpointRadius);
+    const isCoarse =
+      pointerType === 'touch' ||
+      pointerType === 'pen' ||
+      (pointerType === undefined &&
+        typeof window !== 'undefined' &&
+        Boolean(window.matchMedia?.('(pointer: coarse)')?.matches));
+    const vertexTol = isCoarse ? Math.max(22, style.radius + 12) : Math.max(9, style.radius + 4);
+    const midpointTol = isCoarse ? Math.max(22, style.midpointRadius + 11) : Math.max(11, style.midpointRadius);
 
     const points = this.host.getControlPoints();
     const getPixel = this.host.map.getPixelFromCoordinate?.bind(this.host.map);
@@ -316,7 +313,13 @@ export class CanvasControlPointRenderer {
 
       if (this.host.getVertexTools()) {
         const midpoints = getMidpoints(points, geometry);
-        let bestMid: { index: number; distSq: number; coordinate: Point; pixel: [number, number] } | null = null;
+        let bestMid: {
+          index: number;
+          insertIndex: number;
+          distSq: number;
+          coordinate: Point;
+          pixel: [number, number];
+        } | null = null;
         const midTolSq = midpointTol * midpointTol;
         for (let i = 0; i < midpoints.length; i += 1) {
           const mid = midpoints[i];
@@ -328,6 +331,7 @@ export class CanvasControlPointRenderer {
           if (distSq <= midTolSq && (!bestMid || distSq < bestMid.distSq)) {
             bestMid = {
               index: mid.index,
+              insertIndex: mid.insertIndex,
               distSq,
               coordinate: mid.coordinate,
               pixel: [midPx[0], midPx[1]],
@@ -338,6 +342,7 @@ export class CanvasControlPointRenderer {
           return {
             kind: 'midpoint',
             index: bestMid.index,
+            insertIndex: bestMid.insertIndex,
             coordinate: bestMid.coordinate,
             pixel: bestMid.pixel,
           };
@@ -426,6 +431,7 @@ export class CanvasControlPointRenderer {
         kind: 'midpoint',
         pointerId: orig?.pointerId,
         midpointIndex: hit.index,
+        midpointInsertIndex: hit.insertIndex,
         midpointCoord: hit.coordinate,
         startPixel: pixel!,
         startCoordinate,
@@ -535,7 +541,7 @@ export class CanvasControlPointRenderer {
     if (!seq.moved) {
       if (seq.kind === 'midpoint') {
         this.lastVertexTap = null;
-        this.host.insertVertex(seq.midpointIndex! + 1, seq.midpointCoord!);
+        this.host.insertVertex(seq.midpointInsertIndex ?? seq.midpointIndex! + 1, seq.midpointCoord!);
         this.requestRender();
       } else if (seq.kind === 'vertex') {
         const feature = this.host.getActivePlot();

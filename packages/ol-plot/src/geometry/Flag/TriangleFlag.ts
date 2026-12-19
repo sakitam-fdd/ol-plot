@@ -7,6 +7,7 @@ import { Polygon } from 'ol/geom';
 
 import { PlotTypes } from '@/utils/PlotTypes';
 import type { Point } from '@/utils/utils';
+import { createOrientedFrame, readShapeRotation } from '@/geometry/oriented';
 
 class TriangleFlag extends Polygon {
   type: PlotTypes;
@@ -63,9 +64,10 @@ class TriangleFlag extends Polygon {
       const startPoint = points[0];
       // 取最后一个
       const endPoint = points[points.length - 1];
-      const point1 = [endPoint[0], (startPoint[1] + endPoint[1]) / 2];
-      const point2 = [startPoint[0], (startPoint[1] + endPoint[1]) / 2];
-      const point3 = [startPoint[0], endPoint[1]];
+      const { du, dv, toWorld } = createOrientedFrame(startPoint, endPoint, readShapeRotation(this.get('params')));
+      const point1 = toWorld(du, dv / 2);
+      const point2 = toWorld(0, dv / 2);
+      const point3 = toWorld(0, dv);
       components = [startPoint, point1, point2, point3, startPoint];
     }
     return components;

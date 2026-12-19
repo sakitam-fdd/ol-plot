@@ -7,6 +7,7 @@ import { Polygon } from 'ol/geom';
 import { PlotTypes } from '@/utils/PlotTypes';
 import type { Point } from '@/utils/utils';
 import { getBezierPoints } from '@/utils/utils';
+import { createOrientedFrame, readShapeRotation } from '@/geometry/oriented';
 
 class CurveFlag extends Polygon {
   type: PlotTypes;
@@ -63,44 +64,33 @@ class CurveFlag extends Polygon {
       const startPoint = points[0];
       // 取最后一个
       const endPoint = points[points.length - 1];
+      const { du, dv, toWorld } = createOrientedFrame(startPoint, endPoint, readShapeRotation(this.get('params')));
       // 上曲线起始点
       const point1 = startPoint;
       // 上曲线第一控制点
-      const point2 = [
-        (endPoint[0] - startPoint[0]) / 4 + startPoint[0],
-        (endPoint[1] - startPoint[1]) / 8 + startPoint[1],
-      ];
+      const point2 = toWorld(du / 4, dv / 8);
       // 上曲线第二个点
-      const point3 = [(startPoint[0] + endPoint[0]) / 2, startPoint[1]];
+      const point3 = toWorld(du / 2, 0);
       // 上曲线第二控制点
-      const point4 = [
-        ((endPoint[0] - startPoint[0]) * 3) / 4 + startPoint[0],
-        -(endPoint[1] - startPoint[1]) / 8 + startPoint[1],
-      ];
+      const point4 = toWorld((du * 3) / 4, -dv / 8);
       // 上曲线结束点
-      const point5 = [endPoint[0], startPoint[1]];
+      const point5 = toWorld(du, 0);
       // 下曲线结束点
-      const point6 = [endPoint[0], (startPoint[1] + endPoint[1]) / 2];
+      const point6 = toWorld(du, dv / 2);
       // 下曲线第二控制点
-      const point7 = [
-        ((endPoint[0] - startPoint[0]) * 3) / 4 + startPoint[0],
-        ((endPoint[1] - startPoint[1]) * 3) / 8 + startPoint[1],
-      ];
+      const point7 = toWorld((du * 3) / 4, (dv * 3) / 8);
       // 下曲线第二个点
-      const point8 = [(startPoint[0] + endPoint[0]) / 2, (startPoint[1] + endPoint[1]) / 2];
+      const point8 = toWorld(du / 2, dv / 2);
       // 下曲线第一控制点
-      const point9 = [
-        (endPoint[0] - startPoint[0]) / 4 + startPoint[0],
-        ((endPoint[1] - startPoint[1]) * 5) / 8 + startPoint[1],
-      ];
+      const point9 = toWorld(du / 4, (dv * 5) / 8);
       // 下曲线起始点
-      const point10 = [startPoint[0], (startPoint[1] + endPoint[1]) / 2];
+      const point10 = toWorld(0, dv / 2);
       // 旗杆底部点
-      const point11: Point = [startPoint[0], endPoint[1]];
+      const point11: Point = toWorld(0, dv);
       // 计算上曲线
       const curve1 = getBezierPoints([point1, point2, point3, point4, point5]);
       // 计算下曲线
-      const curve2 = getBezierPoints([point6, point7, point8, point9, point10] as Point[]);
+      const curve2 = getBezierPoints([point6, point7, point8, point9, point10]);
       // 合并并闭合到旗杆顶部起点
       components = curve1.concat(curve2);
       components.push(point11, startPoint);

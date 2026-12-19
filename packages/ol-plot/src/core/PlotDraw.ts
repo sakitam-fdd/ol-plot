@@ -27,6 +27,59 @@ type Listener = (
   event: PlotEvent & { feature: Feature | PlotTextBox | null; plotType: string; originalEvent?: unknown },
 ) => void;
 
+const DEFAULT_FREEHAND_SIMPLIFY_TOLERANCE_PX = 2.5;
+
+function sqSegDist(p: Point, a: Point, b: Point): number {
+  let x = a[0];
+  let y = a[1];
+  let dx = b[0] - x;
+  let dy = b[1] - y;
+  if (dx !== 0 || dy !== 0) {
+    const t = ((p[0] - x) * dx + (p[1] - y) * dy) / (dx * dx + dy * dy);
+    if (t > 1) {
+      x = b[0];
+      y = b[1];
+    } else if (t > 0) {
+      x += dx * t;
+      y += dy * t;
+    }
+  }
+  dx = p[0] - x;
+  dy = p[1] - y;
+  return dx * dx + dy * dy;
+}
+
+function simplifyByPixels(points: Point[], pixels: Point[], tolerancePx: number): Point[] {
+  const len = points.length;
+  if (len <= 2 || pixels.length !== len) return points.slice();
+  const sqTol = tolerancePx * tolerancePx;
+  const keep = new Uint8Array(len);
+  keep[0] = 1;
+  keep[len - 1] = 1;
+  const stack: Array<[number, number]> = [[0, len - 1]];
+  while (stack.length > 0) {
+    const [first, last] = stack.pop()!;
+    let maxDistSq = 0;
+    let index = -1;
+    for (let i = first + 1; i < last; i += 1) {
+      const distSq = sqSegDist(pixels[i], pixels[first], pixels[last]);
+      if (distSq > maxDistSq) {
+        maxDistSq = distSq;
+        index = i;
+      }
+    }
+    if (maxDistSq > sqTol && index !== -1) {
+      keep[index] = 1;
+      stack.push([first, index], [index, last]);
+    }
+  }
+  const out: Point[] = [];
+  for (let i = 0; i < len; i += 1) {
+    if (keep[i]) out.push(points[i]);
+  }
+  return out;
+}
+
 class PlotDraw extends Observable {
   declare on: Observable['on'] &
     ((
@@ -76,7 +129,7 @@ class PlotDraw extends Observable {
     if (map && map instanceof Map) {
       this.map = map;
     } else {
-      throw new Error('传入的不是地图对象！');
+      throw new Error('传入的不是地图对象！请确认传入的是原始 OpenLayers Map 实例且构建产物中未重复打包多份 ol 依赖。');
     }
 
     this.ctx = ctx;
@@ -144,8 +197,10 @@ class PlotDraw extends Observable {
      */
     this.drawLayer = createVectorLayer(this.map, this.layerName, {
       create: true,
+      wrapX: Boolean(this.options.wrapX),
     }) as VectorLayer<any>;
     this.drawLayer.setZIndex(this.options.zIndex || 99);
+    this.sketch = new VectorLayer({ source: new VectorSource({ wrapX: Boolean(this.options.wrapX) }) });
   }
 
   readonly registry = new ShapeRegistry(() =>
@@ -160,7 +215,9 @@ class PlotDraw extends Observable {
 
   private vertices = new Feature(new MultiPoint([]));
 
-  private sketch = new VectorLayer({ source: new VectorSource({ wrapX: false }) });
+  private sketch: VectorLayer<any>;
+
+  private isExactDraw = false;
 
   private consumed = new WeakSet<object>();
 
@@ -264,16 +321,9 @@ class PlotDraw extends Observable {
         throw error;
       }
     } else if (usePointerDrag) {
-      const dragShapes = [
-        PlotTypes.CIRCLE,
-        PlotTypes.ELLIPSE,
-        PlotTypes.RECTANGLE,
-        PlotTypes.FREEHANDLINE,
-        PlotTypes.FREE_POLYGON,
-      ];
-      if (params.drawMethod === 'drag' && !dragShapes.includes(type as PlotTypes)) {
+      if (params.drawMethod === 'drag' && !this.supportsDragDraw(type)) {
         this.deactivate();
-        throw new Error('Drag mode requires circle, ellipse, rectangle or freehand');
+        throw new Error('Drag mode requires a 2-point or freehand shape');
       }
       this.map.on('pointermove', this.mapMouseMoveHandler);
       this.releaseDrag = dragMode(
@@ -292,6 +342,22 @@ class PlotDraw extends Observable {
       this.map.on('click', this.mapFirstClickHandler);
       this.map.on('pointermove', this.mapMouseMoveHandler);
     }
+  }
+
+  private supportsDragDraw(type: string): boolean {
+    const def = this.registry.get(type);
+    if (def) return def.maxPoints === 2;
+    if (
+      type === PlotTypes.CIRCLE ||
+      type === PlotTypes.ELLIPSE ||
+      type === PlotTypes.RECTANGLE ||
+      type === PlotTypes.FREEHANDLINE ||
+      type === PlotTypes.FREE_POLYGON
+    ) {
+      return true;
+    }
+    const probe = this.registry.create(type, [], {});
+    return Boolean(probe && (probe.fixPointCount === 2 || probe.freehand));
   }
 
   drawHole(feature: Feature, params: PlotFeatureParams = {}) {
@@ -479,6 +545,7 @@ class PlotDraw extends Observable {
   /** Reset drawing state and restore host interactions. */
   private resetDrawingState(deferMapToolsRestore: boolean) {
     this.compoundTarget = undefined;
+    this.isExactDraw = false;
     this.snapMarker?.remove();
     this.snapMarker = undefined;
     this.crosshair?.remove();
@@ -525,6 +592,21 @@ class PlotDraw extends Observable {
    */
   public isDrawing(): boolean {
     return !!this.plotType;
+  }
+
+  /** Whether the active draft has enough confirmed points to finish. */
+  public canFinish(): boolean {
+    return Boolean(this.plot && this.feature && this.plotType && this.points.length >= minimumPoints(this.plot));
+  }
+
+  /** Whether the active draft has at least one confirmed point that can be undone. */
+  public canUndo(): boolean {
+    return Boolean(this.plot && this.points.length > 0);
+  }
+
+  /** Whether the active drawing session has undone points that can be redone. */
+  public canRedo(): boolean {
+    return this.isDrawing() && this.redoPoints.length > 0;
   }
 
   /**
@@ -607,6 +689,7 @@ class PlotDraw extends Observable {
         'snap',
         'angleStep',
         'drawMethod',
+        'simplifyTolerancePx',
         'showVertices',
         'showAnchor',
         'mode',
@@ -680,6 +763,7 @@ class PlotDraw extends Observable {
       continuous: false,
     });
     const generation = this.generation;
+    this.isExactDraw = true;
     this.mapFirstClickHandler({ coordinate: points[0], exact: true });
     if (this.generation !== generation) return false;
     this.points = points.map((p) => p.slice());
@@ -774,13 +858,42 @@ class PlotDraw extends Observable {
     this.finish(event);
   }
 
+  private simplifyFreehandPoints(points: Point[], plot: PlotTypesSource, plotParams: PlotFeatureParams): Point[] {
+    if (!plot.freehand || this.isExactDraw || points.length <= 2) return points;
+    const rawTol =
+      typeof plotParams?.simplifyTolerancePx === 'number'
+        ? plotParams.simplifyTolerancePx
+        : typeof this.options.simplifyTolerancePx === 'number'
+          ? this.options.simplifyTolerancePx
+          : DEFAULT_FREEHAND_SIMPLIFY_TOLERANCE_PX;
+    if (!Number.isFinite(rawTol) || rawTol <= 0) return points;
+    const resolution = this.map.getView?.()?.getResolution?.() || 1;
+    const pixels: Point[] = points.map((pt) => {
+      const px = this.map.getPixelFromCoordinate?.(pt);
+      if (Array.isArray(px) && px.length >= 2 && Number.isFinite(px[0]) && Number.isFinite(px[1])) {
+        return [px[0], px[1]];
+      }
+      return [pt[0] / resolution, pt[1] / resolution];
+    });
+    const simplified = simplifyByPixels(points, pixels, rawTol);
+    return simplified.length >= minimumPoints(plot) ? simplified : points;
+  }
+
   /** Commit confirmed points only. Rejected drafts stay editable. */
   finish(event?: any): boolean {
     if (!this.plot || !this.feature || !this.plotType) return false;
     const { plot, feature, plotType, plotParams, generation, compoundTarget } = this;
     if (this.points.length < minimumPoints(plot)) return false;
     try {
-      plot.setPoints(this.points.slice());
+      const candidatePoints = this.simplifyFreehandPoints(this.points, plot, plotParams);
+      plot.setPoints(candidatePoints.slice());
+      if (candidatePoints !== this.points) {
+        if (validGeometry(plot)) {
+          this.points = candidatePoints;
+        } else {
+          plot.setPoints(this.points.slice());
+        }
+      }
       const def = this.registry.get(plotType);
       if (
         !validGeometry(plot) ||
@@ -792,29 +905,47 @@ class PlotDraw extends Observable {
       if (compoundTarget) {
         if (!this.drawLayer.getSource()?.hasFeature(compoundTarget.feature) || compoundTarget.feature.get('locked'))
           return false;
+        const targetFeature = compoundTarget.feature;
+        const targetGeom = targetFeature.getGeometry() as any;
+        const targetType = String(targetFeature.get('plotType') ?? targetGeom?.getPlotType?.() ?? '');
+        const targetDef = this.registry.get(targetType);
+        const preserveCustom = Boolean(
+          targetDef &&
+          (targetDef.capabilities?.compound === true || targetGeom?.get?.('capabilities')?.compound === true),
+        );
+        const preserveOptions = preserveCustom
+          ? {
+              plotType: targetType,
+              params: cloneParamsRecord(targetFeature.get('params') ?? targetGeom?.get?.('params')?.params),
+              capabilities: targetDef?.capabilities ?? targetGeom?.get?.('capabilities'),
+            }
+          : undefined;
         const updated =
           compoundTarget.action === 'hole'
-            ? addHoleToGeometry(compoundTarget.feature.getGeometry() as any, this.points)
-            : appendPartToGeometry(compoundTarget.feature.getGeometry() as any, this.points);
+            ? addHoleToGeometry(targetGeom, this.points, preserveOptions)
+            : appendPartToGeometry(targetGeom, this.points, preserveOptions);
         if (!updated) return false;
+        if (preserveCustom && targetDef?.version !== undefined) {
+          updated.geometry.set('shapeVersion', targetDef.version);
+        }
         plot.finishDrawing();
         if ((event?.type === 'click' || event?.type === 'pointerup') && event.originalEvent) this.watchCompletion();
         this.resetDrawingState(event?.type === 'dblclick');
         const completed = this.generation;
-        this.ctx?.store?.begin(compoundTarget.feature);
-        compoundTarget.feature.setGeometry(updated.geometry);
-        compoundTarget.feature.set('plotType', updated.plotType);
-        syncFeatureShapeParams(compoundTarget.feature, updated.geometry);
-        this.ctx?.store?.commit(compoundTarget.feature);
+        this.ctx?.store?.begin(targetFeature);
+        targetFeature.setGeometry(updated.geometry);
+        targetFeature.set('plotType', updated.plotType);
+        syncFeatureShapeParams(targetFeature, updated.geometry);
+        this.ctx?.store?.commit(targetFeature);
         this.dispatchEvent(
           new PlotEvent('drawEnd', {
             originalEvent: event,
-            feature: compoundTarget.feature,
+            feature: targetFeature,
             plotType: updated.plotType,
           }),
         );
         if (compoundTarget.continuous && this.generation === completed)
-          this.startCompound(compoundTarget.feature, compoundTarget.action, { ...plotParams, continuous: true });
+          this.startCompound(targetFeature, compoundTarget.action, { ...plotParams, continuous: true });
         return true;
       }
       if ((plotType as string) === 'MultiPolygon' || (plotType as string) === 'MultiLineString') {

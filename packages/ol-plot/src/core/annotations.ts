@@ -31,10 +31,22 @@ export function annotationStyle(annotation: PlotAnnotation) {
   }
   if (annotation.kind === 'dimension') {
     label.setStroke(stroke);
+    const perFeature = new WeakMap<object, Style>();
     return (feature: any) => {
       const length = feature.getGeometry().getLength();
-      text.setText(length.toFixed(2) + (annotation.text ? ` ${annotation.text}` : ''));
-      return label;
+      const formatted = length.toFixed(2) + (annotation.text ? ` ${annotation.text}` : '');
+      if (feature && typeof feature === 'object') {
+        let cached = perFeature.get(feature);
+        if (!cached) {
+          cached = label.clone();
+          perFeature.set(feature, cached);
+        }
+        cached.getText()?.setText(formatted);
+        return cached;
+      }
+      const fresh = label.clone();
+      fresh.getText()?.setText(formatted);
+      return fresh;
     };
   }
   return label;

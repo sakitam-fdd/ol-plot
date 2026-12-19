@@ -31,6 +31,18 @@ function createPlot() {
     addEventListener: vi.fn(),
     removeEventListener: vi.fn(),
   });
+  vi.stubGlobal(
+    'Image',
+    class MockImage {
+      crossOrigin: string | null = null;
+
+      src = '';
+
+      addEventListener = vi.fn();
+
+      removeEventListener = vi.fn();
+    },
+  );
   const layers = new Collection<any>();
   const map = Object.assign(Object.create(Map.prototype), {
     addInteraction: () => undefined,

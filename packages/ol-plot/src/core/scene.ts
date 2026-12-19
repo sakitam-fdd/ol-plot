@@ -1,7 +1,7 @@
 import { getUserProjection, transform } from 'ol/proj';
 import { flattenParts } from './compound';
 import type Plot from '../base';
-import type { Coordinate, PlotScene, PlotSerializedFeature } from '../types';
+import type { Coordinate, PlotGeoJSONOptions, PlotScene, PlotSerializedFeature } from '../types';
 import { PlotTypes } from '../utils/PlotTypes';
 import { minimumPoints, validGeometry } from './shapes';
 
@@ -67,8 +67,45 @@ export function importScene(plot: Plot, data: PlotScene | PlotSerializedFeature[
   plot.history.transaction(() => plot.plotUtils.addFeatures(features));
 }
 
-export function exportGeoJSON(plot: Plot, propertyKeys: string[]) {
-  const data = exportScene(plot, propertyKeys);
+export function exportGeoJSON(
+  plot: Plot,
+  propertyKeysOrOptions?: string[] | PlotGeoJSONOptions,
+  options?: { preservePlotMeta?: boolean },
+) {
+  const input = propertyKeysOrOptions ?? [];
+  const hasExplicitKeys = Array.isArray(input) ? input.length > 0 : Array.isArray(input.propertyKeys);
+  const propertyKeys = Array.isArray(input) ? input : (input.propertyKeys ?? []);
+  const preservePlotMeta = Array.isArray(input) ? Boolean(options?.preservePlotMeta) : Boolean(input.preservePlotMeta);
+
+  const rawFeatures = plot.plotUtils.getFeatures();
+  const srcProj = projection(plot);
+  const data: PlotScene = JSON.parse(
+    JSON.stringify({
+      schemaVersion: 1,
+      projection: srcProj,
+      features: rawFeatures.map((item) => {
+        if (item.geometry.type === 'PlotText') return item;
+        const f = plot.store.get(item.id);
+        if (!f) return item;
+        const attrs =
+          preservePlotMeta && !hasExplicitKeys
+            ? { ...(item.properties.attributes || {}) }
+            : Object.fromEntries(
+                propertyKeys
+                  .filter((key) => !['geometry', '__proto__', 'isPlot', 'plotType', 'params'].includes(key))
+                  .map((key) => [key, f.get(key)]),
+              );
+        return {
+          ...item,
+          properties: {
+            ...item.properties,
+            attributes: attrs,
+          },
+        };
+      }),
+    }),
+  );
+
   const features = data.features.map(({ geometry, properties, id }) => {
     const text = geometry.type === 'PlotText';
     const coordinates = convert(geometry.coordinates, data.projection, 'EPSG:4326');
@@ -77,11 +114,28 @@ export function exportGeoJSON(plot: Plot, propertyKeys: string[]) {
         const last = ring[ring.length - 1];
         if (last[0] !== ring[0][0] || last[1] !== ring[0][1]) ring.push([ring[0][0], ring[0][1]]);
       });
+    let outProps: Record<string, unknown> = text
+      ? { label: properties.value }
+      : ((properties.attributes as Record<string, unknown>) ?? {});
+    if (preservePlotMeta && !text && Array.isArray(properties.points)) {
+      const meta: Record<string, unknown> = {
+        plotType: properties.type,
+        points: convert(properties.points, data.projection, 'EPSG:4326'),
+      };
+      if (properties.params !== undefined) meta.params = properties.params;
+      if (properties.version !== undefined) meta.version = properties.version;
+      if (properties.annotation !== undefined) meta.annotation = properties.annotation;
+      outProps = {
+        ...outProps,
+        plotType: properties.type,
+        _olPlot: meta,
+      };
+    }
     return {
       type: 'Feature' as const,
       id: text ? (properties.id as string) : id,
       geometry: { type: text ? 'Point' : geometry.type, coordinates },
-      properties: text ? { label: properties.value } : properties.attributes,
+      properties: outProps,
     };
   });
   return { type: 'FeatureCollection' as const, features };
@@ -93,9 +147,51 @@ export function importGeoJSON(
     type: string;
     features: Array<{ id?: number | string; geometry: { type: string; coordinates: unknown }; properties?: unknown }>;
   },
+  options?: { preservePlotMeta?: boolean },
 ) {
   if (data.type !== 'FeatureCollection') throw new Error('Expected FeatureCollection');
+  const preservePlotMeta = Boolean(options?.preservePlotMeta);
   const features = data.features.map(({ geometry, properties, id }): PlotSerializedFeature => {
+    const propsObj =
+      properties && typeof properties === 'object' && !Array.isArray(properties)
+        ? (properties as Record<string, unknown>)
+        : undefined;
+    const plotMeta =
+      preservePlotMeta &&
+      propsObj &&
+      propsObj._olPlot &&
+      typeof propsObj._olPlot === 'object' &&
+      !Array.isArray(propsObj._olPlot)
+        ? (propsObj._olPlot as Record<string, unknown>)
+        : undefined;
+
+    if (plotMeta && typeof plotMeta.plotType === 'string' && Array.isArray(plotMeta.points)) {
+      const metaPoints = plotMeta.points.map((pt) => convert(pt, 'EPSG:4326', 'EPSG:4326')) as Coordinate[];
+      const coordinates = convert(geometry.coordinates, 'EPSG:4326', 'EPSG:4326');
+      const cleanedAttrs: Record<string, unknown> = {};
+      if (propsObj) {
+        Object.keys(propsObj).forEach((key) => {
+          if (key !== '_olPlot' && key !== 'plotType') {
+            cleanedAttrs[key] = propsObj[key];
+          }
+        });
+      }
+      const restoredProps: PlotSerializedFeature['properties'] = {
+        type: plotMeta.plotType,
+        points: metaPoints,
+        attributes: cleanedAttrs,
+      };
+      if (plotMeta.params !== undefined) restoredProps.params = plotMeta.params;
+      if (typeof plotMeta.version === 'number') restoredProps.version = plotMeta.version;
+      if (plotMeta.annotation !== undefined) restoredProps.annotation = plotMeta.annotation;
+      return {
+        type: 'Feature',
+        id,
+        geometry: { type: geometry.type, coordinates },
+        properties: restoredProps,
+      };
+    }
+
     let type: PlotTypes;
     const coordinates = convert(geometry.coordinates, 'EPSG:4326', 'EPSG:4326');
     let points: Coordinate[];

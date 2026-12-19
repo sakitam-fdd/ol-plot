@@ -11,7 +11,7 @@ import { BASE_LAYERNAME } from '@/constants';
 import type olPlot from '@/base';
 import PlotTextBox from '@/geometry/Text/PlotTextBox';
 import { annotationStyle } from './annotations';
-import { cloneParamsRecord, isManagedStyle, syncFeatureShapeParams } from './managedParams';
+import { cloneJsonValue, cloneParamsRecord, isManagedStyle, syncFeatureShapeParams } from './managedParams';
 import StyleFactory from '../utils/factory';
 import { createShape } from './shapes';
 
@@ -36,7 +36,7 @@ class PlotUtils {
     if (map && map instanceof Map) {
       this.map = map;
     } else {
-      throw new Error('传入的不是地图对象！');
+      throw new Error('传入的不是地图对象！请确认传入的是原始 OpenLayers Map 实例且构建产物中未重复打包多份 ol 依赖。');
     }
 
     this.ctx = ctx;
@@ -204,7 +204,8 @@ class PlotUtils {
    * @param color
    * @returns {string}
    */
-  getColor(color: string): string | undefined {
+  getColor(color: unknown): string | undefined {
+    if (typeof color !== 'string' && !Array.isArray(color)) return undefined;
     try {
       const colorTarget = asArray(color);
       return asString(colorTarget);
@@ -266,9 +267,11 @@ class PlotUtils {
       const olStyle_ = style.getFill();
       if (olStyle_) {
         const color = olStyle_.getColor();
-        if (color) {
-          fill = {};
-          fill.fillColor = this.getColor(color);
+        if (typeof color === 'string' || Array.isArray(color)) {
+          const fillColor = this.getColor(color);
+          if (fillColor) {
+            fill = { fillColor };
+          }
         }
       }
     }
@@ -482,6 +485,41 @@ class PlotUtils {
                 const coordinates = geom.getCoordinates();
                 const managed = isManagedStyle(feature);
                 const rawParams = feature.get('params') ?? geom.get('params')?.params;
+                const plotType = geom.getPlotType();
+                const geomName = feature.getGeometryName();
+                const reservedKeys = new Set([
+                  geomName,
+                  'isPlot',
+                  'plotType',
+                  'params',
+                  'annotation',
+                  'managedStyle',
+                  'markerManagedStyle',
+                  '__proto__',
+                  'constructor',
+                  'prototype',
+                ]);
+                const rawFeatureProps = feature.getProperties();
+                const attributes: Record<string, unknown> = {};
+                Object.keys(rawFeatureProps).forEach((key) => {
+                  if (!reservedKeys.has(key) && rawFeatureProps[key] !== undefined) {
+                    attributes[key] = cloneJsonValue(rawFeatureProps[key]);
+                  }
+                });
+                const shapeVersion = geom.get('shapeVersion') ?? this.ctx.plotDraw?.registry?.get(plotType)?.version;
+                const serializedProps: Record<string, unknown> = {
+                  type: plotType,
+                  annotation: cloneJsonValue(feature.get('annotation')),
+                  style: feature.get('annotation') || managed ? undefined : this.getStyleCode(feature),
+                  points: geom.getPoints(),
+                  params: cloneParamsRecord(rawParams),
+                };
+                if (typeof shapeVersion === 'number' && Number.isFinite(shapeVersion)) {
+                  serializedProps.version = shapeVersion;
+                }
+                if (Object.keys(attributes).length > 0) {
+                  serializedProps.attributes = attributes;
+                }
                 rFeatures.push({
                   type: 'Feature',
                   id: feature.getId(),
@@ -489,13 +527,7 @@ class PlotUtils {
                     type,
                     coordinates,
                   },
-                  properties: {
-                    type: geom.getPlotType(),
-                    annotation: feature.get('annotation'),
-                    style: feature.get('annotation') || managed ? undefined : this.getStyleCode(feature),
-                    points: geom.getPoints(),
-                    params: cloneParamsRecord(rawParams),
-                  },
+                  properties: serializedProps,
                 });
               }
             }
@@ -538,6 +570,7 @@ class PlotUtils {
       if (!layer) {
         layer = createVectorLayer(this.map, this.layerName, {
           create: true,
+          wrapX: Boolean(this.options?.wrapX),
         });
         layer.setZIndex(this.options.zIndex || 99);
       }
@@ -561,7 +594,7 @@ class PlotUtils {
                         key,
                       )
                     )
-                      feat.set(key, props.attributes[key]);
+                      feat.set(key, cloneJsonValue(props.attributes[key]));
                   });
                 }
                 feat.set('plotType', props.type);

@@ -58,25 +58,17 @@ const camelCase = function (name: string) {
 type EventElement = HTMLElement | Window | Document;
 type eventFn = (element: EventElement, event: string, handler: any) => void;
 
-export const on = (function () {
-  if (typeof document !== 'undefined') {
-    return function (element: EventElement, event: string, handler: any) {
-      if (element && event && handler) {
-        element.addEventListener(event, handler, false);
-      }
-    };
+export const on: eventFn = function (element: EventElement, event: string, handler: any) {
+  if (element && event && handler && typeof element.addEventListener === 'function') {
+    element.addEventListener(event, handler, false);
   }
-})() as eventFn;
+};
 
-export const off = (function () {
-  if (typeof document !== 'undefined') {
-    return function (element: EventElement, event: string, handler: any) {
-      if (element && event) {
-        element.removeEventListener(event, handler, false);
-      }
-    };
+export const off: eventFn = function (element: EventElement, event: string, handler: any) {
+  if (element && event && typeof element.removeEventListener === 'function') {
+    element.removeEventListener(event, handler, false);
   }
-})() as eventFn;
+};
 
 export const once = function (el: HTMLElement, event: string, fn: any) {
   const listener = function (...args) {

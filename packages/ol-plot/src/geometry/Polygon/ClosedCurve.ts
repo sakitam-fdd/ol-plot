@@ -64,11 +64,19 @@ class ClosedCurve extends Polygon {
       }
       const count = normals.length;
       normals = [normals[count - 1]].concat(normals.slice(0, count - 1));
+      const pushUnique = (pt: Point) => {
+        const prev = pList[pList.length - 1];
+        if (!prev || prev[0] !== pt[0] || prev[1] !== pt[1]) {
+          pList.push(pt);
+        }
+      };
       for (let i = 0; i < pnts.length - 2; i++) {
         const pnt1 = pnts[i];
         const pnt2 = pnts[i + 1];
-        pList.push(pnt1);
-        for (let t = 0; t <= Constants.FITTING_COUNT; t++) {
+        if (i === 0) {
+          pushUnique(pnt1);
+        }
+        for (let t = 1; t < Constants.FITTING_COUNT; t++) {
           const pnt = PlotUtils.getCubicValue(
             t / Constants.FITTING_COUNT,
             pnt1,
@@ -76,9 +84,16 @@ class ClosedCurve extends Polygon {
             normals[i * 2 + 1],
             pnt2,
           );
-          pList.push(pnt);
+          pushUnique(pnt);
         }
-        pList.push(pnt2);
+        pushUnique(pnt2);
+      }
+      if (pList.length > 0) {
+        const first = pList[0];
+        const last = pList[pList.length - 1];
+        if (first[0] !== last[0] || first[1] !== last[1]) {
+          pList.push([first[0], first[1]]);
+        }
       }
       this.setCoordinates([pList]);
     }

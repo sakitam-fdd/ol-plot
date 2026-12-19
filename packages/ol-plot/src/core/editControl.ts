@@ -1,7 +1,10 @@
 import type Feature from 'ol/Feature';
 import { boundingExtent, containsExtent } from 'ol/extent';
+import { Style } from 'ol/style';
 import type Plot from '../base';
 import type { Coordinate } from '../types';
+import { isManagedStyle } from './managedParams';
+import { UNIFORM_SCALE_PLOT_TYPES } from '../geometry/oriented';
 
 export type EditControlEvent =
   | { type: 'selectionChange'; features: Feature[] }
@@ -101,17 +104,17 @@ export function mountEditControl(plot: Plot, options: EditControlOptions, detach
     };
     selected().forEach((f) => {
       const g = f.getGeometry() as import('ol/geom/LineString.js').default & { getPlotType: () => string };
-      const caps = g.get?.('capabilities');
-      if (
-        rotate &&
-        (caps?.rotatable === false ||
-          (g.getType() === 'Point' && caps?.rotatable !== true) ||
-          ['RectAngle', 'Ellipse', 'Point', 'Pennant'].includes(g.getPlotType()))
-      )
-        return;
+      if (rotate ? !isRotatable(f) : !isScalable(f)) return;
       const type: string = g.getType();
       const coords = g.getCoordinates();
-      if (type === 'LineString') path(coords);
+      if (type === 'Point') {
+        const [px, py] = map.getPixelFromCoordinate(coords as unknown as number[]);
+        ctx.beginPath();
+        ctx.arc(px, py, 9, 0, Math.PI * 2);
+        ctx.moveTo(px, py - 9);
+        ctx.lineTo(px, py - 16);
+        ctx.stroke();
+      } else if (type === 'LineString') path(coords);
       else if (type === 'Polygon' || type === 'MultiLineString') (coords as unknown as number[][][]).forEach(path);
       else if (type === 'MultiPolygon') (coords as unknown as number[][][][]).forEach((poly) => poly.forEach(path));
     });
@@ -173,19 +176,53 @@ export function mountEditControl(plot: Plot, options: EditControlOptions, detach
     });
     box.hidden = false;
   }
+  function hasEditablePointStyle(f: Feature) {
+    if (f.get('annotation')) return false;
+    if (isManagedStyle(f)) return true;
+    const style = f.getStyle() ?? plot.plotUtils.getBaseStyle(f);
+    const list = Array.isArray(style) ? style : [style];
+    return list.some((item) => {
+      if (!(item instanceof Style)) return false;
+      const hasRenderer =
+        (typeof item.getRenderer === 'function' && Boolean(item.getRenderer())) ||
+        (typeof item.getHitDetectionRenderer === 'function' && Boolean(item.getHitDetectionRenderer()));
+      if (hasRenderer) return false;
+      const image = item.getImage();
+      return Boolean(image && typeof image.setRotation === 'function' && typeof image.setScale === 'function');
+    });
+  }
   function isRotatable(f: Feature) {
     const g = f.getGeometry() as import('ol/geom/LineString.js').default & { getPlotType?: () => string };
     const caps = g?.get?.('capabilities');
-    return !(
-      caps?.rotatable === false ||
-      (g?.getType() === 'Point' && caps?.rotatable !== true) ||
-      ['RectAngle', 'Ellipse', 'Point', 'Pennant'].includes(g?.getPlotType?.() || '')
-    );
+    if (caps?.rotatable === false) return false;
+    if (g?.getType?.() === 'Point') {
+      if (f.get('annotation')) return false;
+      if (caps?.rotatable === true) return true;
+      return hasEditablePointStyle(f);
+    }
+    return true;
   }
   function isScalable(f: Feature) {
-    const g = f.getGeometry();
+    const g = f.getGeometry() as import('ol/geom/LineString.js').default & { getPlotType?: () => string };
     const caps = g?.get?.('capabilities');
-    return caps?.scalable !== false && g?.getType() !== 'Point';
+    if (caps?.scalable === false) return false;
+    if (g?.getType?.() === 'Point') {
+      if (f.get('annotation')) return false;
+      if (caps?.scalable === true) return true;
+      return hasEditablePointStyle(f);
+    }
+    return true;
+  }
+  function isUniformScaleOnly(f: Feature) {
+    const g = f.getGeometry() as import('ol/geom/LineString.js').default & { getPlotType?: () => string };
+    if (!g) return false;
+    return g.getType() === 'Point' || UNIFORM_SCALE_PLOT_TYPES.has(String(g.getPlotType?.() || ''));
+  }
+  function effectiveScaleAxis(): 'x' | 'y' | 'both' {
+    const axis = options.scaleAxis ?? 'both';
+    if (axis === 'both') return 'both';
+    const items = selected();
+    return items.length > 0 && items.every(isUniformScaleOnly) ? 'both' : axis;
   }
   function refresh() {
     if (!shield.hidden || destroyed || !map.isRendered()) return;
@@ -248,9 +285,8 @@ export function mountEditControl(plot: Plot, options: EditControlOptions, detach
         ? Math.max(options.rotationRange[0], Math.min(options.rotationRange[1], angle))
         : angle;
     if (!options.sizeRange) return input;
-    const dimensions = [box.offsetWidth, box.offsetHeight].filter(
-      (d, i) => d > 0 && options.scaleAxis !== (i ? 'x' : 'y'),
-    );
+    const axis = effectiveScaleAxis();
+    const dimensions = [box.offsetWidth, box.offsetHeight].filter((d, i) => d > 0 && axis !== (i ? 'x' : 'y'));
     const min = options.sizeRange[0] / Math.min(...dimensions);
     const max = options.sizeRange[1] / Math.max(...dimensions);
     return min > max ? 1 : Math.max(min, Math.min(max, input));
@@ -351,10 +387,11 @@ export function mountEditControl(plot: Plot, options: EditControlOptions, detach
         outline.hidden = true;
       } else {
         preview(rotate);
+        const axis = effectiveScaleAxis();
         box.style.transformOrigin = `${x - box.offsetLeft}px ${y - box.offsetTop}px`;
         box.style.transform = rotate
           ? `rotate(${-value}deg)`
-          : `scale(${options.scaleAxis === 'y' ? 1 : value},${options.scaleAxis === 'x' ? 1 : value})`;
+          : `scale(${axis === 'y' ? 1 : value},${axis === 'x' ? 1 : value})`;
       }
       if (end && Math.hypot(b[0] - a[0], b[1] - a[1]) < 1) {
         finish(true);

@@ -1,6 +1,7 @@
 import { transform } from 'ol/proj';
 import type { PlotShapeDefinition, Coordinate } from '../types';
 import { getBezierPoints } from '../utils/utils';
+import { createOrientedFrame, readShapeRotation } from '../geometry/oriented';
 import type { ShapeRegistry } from './shapes';
 
 const full = Math.PI * 2;
@@ -116,29 +117,28 @@ export function registerDrawingShapes(registry: ShapeRegistry) {
       minPoints: 2,
       maxPoints: 2,
       defaultParams: { cornerRatio: 0.18 },
-      capabilities: { draggable: true, rotatable: false, scalable: true, editableVertices: false },
-      generate: ([a, b], { params = {} }) => {
+      capabilities: { draggable: true, rotatable: true, scalable: true, editableVertices: false },
+      generate: ([a, b], shapeParams = {}) => {
         if (!b) return [];
-        const [minX, maxX] = a[0] < b[0] ? [a[0], b[0]] : [b[0], a[0]];
-        const [minY, maxY] = a[1] < b[1] ? [a[1], b[1]] : [b[1], a[1]];
-        const w = maxX - minX;
-        const h = maxY - minY;
+        const params = shapeParams.params || {};
+        const rotation = readShapeRotation(shapeParams);
+        const { du, dv, toWorld } = createOrientedFrame(a, b, rotation);
+        const [minU, maxU] = du >= 0 ? [0, du] : [du, 0];
+        const [minV, maxV] = dv >= 0 ? [0, dv] : [dv, 0];
+        const w = maxU - minU;
+        const h = maxV - minV;
         if (!w || !h) return [];
         const r = Math.min(w, h) * clamp(Number(params.cornerRatio ?? 0.18), 0, 0.5);
-        if (!r)
-          return [
-            [minX, minY],
-            [maxX, minY],
-            [maxX, maxY],
-            [minX, maxY],
-          ];
+        if (!r) {
+          return [toWorld(minU, minV), toWorld(maxU, minV), toWorld(maxU, maxV), toWorld(minU, maxV)];
+        }
         const half = Math.PI / 2;
         return [
-          ...arc([maxX - r, maxY - r], r, 0, half, 8),
-          ...arc([minX + r, maxY - r], r, half, half, 8),
-          ...arc([minX + r, minY + r], r, Math.PI, half, 8),
-          ...arc([maxX - r, minY + r], r, Math.PI * 1.5, half, 8),
-        ];
+          ...arc([maxU - r, maxV - r], r, 0, half, 8),
+          ...arc([minU + r, maxV - r], r, half, half, 8),
+          ...arc([minU + r, minV + r], r, Math.PI, half, 8),
+          ...arc([maxU - r, minV + r], r, Math.PI * 1.5, half, 8),
+        ].map(([u, v]) => toWorld(u, v));
       },
     },
     {

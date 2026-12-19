@@ -5,10 +5,9 @@
  */
 import { Map } from 'ol';
 import { Polygon } from 'ol/geom';
-import { fromExtent } from 'ol/geom/Polygon';
-import { boundingExtent } from 'ol/extent';
 import { PlotTypes } from '@/utils/PlotTypes';
 import type { Point } from '@/utils/utils';
+import { createOrientedFrame, readShapeRotation } from '@/geometry/oriented';
 
 class RectAngle extends Polygon {
   type: PlotTypes;
@@ -28,7 +27,8 @@ class RectAngle extends Polygon {
     this.type = PlotTypes.RECTANGLE;
     this.fixPointCount = 2;
     this.set('params', params);
-    this.isFill = params.isFill === false ? params.isFill : true;
+    const isFill = params?.isFill ?? params?.params?.isFill;
+    this.isFill = isFill === false ? false : true;
     if (points && points.length > 0) {
       this.setPoints(points);
     } else if (coordinates && coordinates.length > 0) {
@@ -49,16 +49,23 @@ class RectAngle extends Polygon {
    */
   generate() {
     if (this.points.length === 2) {
-      let coordinates: any;
+      const start = this.points[0];
+      const end = this.points[1];
+      const { du, dv, toWorld } = createOrientedFrame(start, end, readShapeRotation(this.get('params')));
+      let coordinates: Point[][];
       if (this.isFill) {
-        const extent = boundingExtent(this.points);
-        const polygon = fromExtent(extent);
-        coordinates = polygon.getCoordinates();
+        const minU = Math.min(0, du);
+        const maxU = Math.max(0, du);
+        const minV = Math.min(0, dv);
+        const maxV = Math.max(0, dv);
+        const c0 = toWorld(minU, minV);
+        const c1 = toWorld(minU, maxV);
+        const c2 = toWorld(maxU, maxV);
+        const c3 = toWorld(maxU, minV);
+        coordinates = [[c0, c1, c2, c3, c0]];
       } else {
-        const start = this.points[0];
-        const end = this.points[1];
         // Polygon coordinates must be Coordinate[][] (closed ring wrapped in an array)
-        coordinates = [[start, [start[0], end[1]], end, [end[0], start[1]], start]];
+        coordinates = [[start, toWorld(0, dv), end, toWorld(du, 0), start]];
       }
       this.setCoordinates(coordinates);
     }

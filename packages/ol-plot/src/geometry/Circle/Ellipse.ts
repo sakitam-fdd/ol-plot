@@ -6,6 +6,7 @@ import { Map } from 'ol';
 import { Polygon } from 'ol/geom';
 import type { Point as TPoint } from '@/utils/utils';
 import { PlotTypes } from '@/utils/PlotTypes';
+import { createOrientedFrame, readShapeRotation } from '@/geometry/oriented';
 import * as Constants from '../../constants';
 import * as PlotUtils from '../../utils/utils';
 
@@ -45,10 +46,12 @@ class Ellipse extends Polygon {
       return false;
     }
     const [pnt1, pnt2] = [this.points[0], this.points[1]];
+    const rotation = readShapeRotation(this.get('params'));
+    const { du, dv } = createOrientedFrame(pnt1, pnt2, rotation);
     const center = PlotUtils.Mid(pnt1, pnt2);
-    const majorRadius = Math.abs((pnt1[0] - pnt2[0]) / 2);
-    const minorRadius = Math.abs((pnt1[1] - pnt2[1]) / 2);
-    const res = this.generatePoints(center, majorRadius, minorRadius);
+    const majorRadius = Math.abs(du) / 2;
+    const minorRadius = Math.abs(dv) / 2;
+    const res = this.generatePoints(center, majorRadius, minorRadius, rotation);
     this.setCoordinates([res]);
   }
 
@@ -57,17 +60,18 @@ class Ellipse extends Polygon {
    * @param center
    * @param majorRadius
    * @param minorRadius
+   * @param rotation
    * @returns {*}
    */
-  generatePoints(center, majorRadius, minorRadius) {
-    // eslint-disable-next-line
-    let [x, y, angle] = [0, 0, 0];
+  generatePoints(center, majorRadius, minorRadius, rotation = 0) {
+    const cosR = Math.cos(rotation);
+    const sinR = Math.sin(rotation);
     const points: TPoint[] = [];
     for (let i = 0; i <= Constants.FITTING_COUNT; i++) {
-      angle = (Math.PI * 2 * i) / Constants.FITTING_COUNT;
-      x = center[0] + majorRadius * Math.cos(angle);
-      y = center[1] + minorRadius * Math.sin(angle);
-      points.push([x, y]);
+      const angle = (Math.PI * 2 * i) / Constants.FITTING_COUNT;
+      const lx = majorRadius * Math.cos(angle);
+      const ly = minorRadius * Math.sin(angle);
+      points.push([center[0] + lx * cosR - ly * sinR, center[1] + lx * sinR + ly * cosR]);
     }
     return points;
   }

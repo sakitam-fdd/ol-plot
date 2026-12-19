@@ -1,4 +1,5 @@
 import { Map, Overlay, Feature, Observable } from 'ol';
+import { Style } from 'ol/style';
 
 import type { Point } from '@/utils/utils';
 import { bindAll, getuuid } from '@/utils/utils';
@@ -11,10 +12,101 @@ import { touchDrag } from './touch';
 import type { PlotControlPointRenderer, PlotControlPointStyle, PlotEditOptions, PlotSnapOptions } from '../types';
 import { resolveCoordinate } from './input';
 import type Plot from '../base';
+import {
+  cloneGeomEnvelope,
+  cloneJsonValue,
+  cloneParamsRecord,
+  isManagedStyle,
+  syncFeatureShapeParams,
+  valuesEqual,
+} from './managedParams';
+import { getControlPointMidpoints, isValidPartsMatrix, spliceCompoundParts } from './compound';
+import {
+  normalizeRadians,
+  ORIENTED_TWO_POINT_TYPES,
+  readShapeRotation,
+  UNIFORM_SCALE_PLOT_TYPES,
+} from '../geometry/oriented';
 import { editableVertices, minimumPoints, validGeometry } from './shapes';
 import * as htmlUtils from '../utils/domUtils';
 
 type Listener = (event: PlotEvent & { feature: import('ol').Feature }) => void;
+
+const RADIAL_CENTER_FIRST_TYPES = new Set<string>([
+  'Circle',
+  'RegularPolygon',
+  'Star',
+  'Annulus',
+  'Sector',
+  'AnnularSector',
+]);
+
+function hasCustomStyleRenderer(style: unknown): boolean {
+  if (!(style instanceof Style)) return false;
+  const hasRenderer = typeof style.getRenderer === 'function' && Boolean(style.getRenderer());
+  const hasHitRenderer =
+    typeof style.getHitDetectionRenderer === 'function' && Boolean(style.getHitDetectionRenderer());
+  return hasRenderer || hasHitRenderer;
+}
+
+function cloneStyleForImageTransform(
+  rawStyle: unknown,
+  mutate: (image: NonNullable<ReturnType<Style['getImage']>>) => boolean,
+): Style | Style[] | null {
+  if (rawStyle instanceof Style) {
+    if (hasCustomStyleRenderer(rawStyle)) return null;
+    const cloned = rawStyle.clone();
+    const image = cloned.getImage();
+    return image && mutate(image) ? cloned : null;
+  }
+  if (Array.isArray(rawStyle)) {
+    let updated = false;
+    const clonedList = rawStyle.map((item) => {
+      if (item instanceof Style && !hasCustomStyleRenderer(item)) {
+        const cloned = item.clone();
+        const image = cloned.getImage();
+        if (image && mutate(image)) {
+          updated = true;
+          return cloned;
+        }
+      }
+      return item;
+    });
+    return updated ? (clonedList as Style[]) : null;
+  }
+  return null;
+}
+
+function readStyleImageRotation(rawStyle: unknown): number {
+  const styles = Array.isArray(rawStyle) ? rawStyle : [rawStyle];
+  for (let i = 0; i < styles.length; i += 1) {
+    const item = styles[i];
+    if (item instanceof Style) {
+      const image = item.getImage();
+      if (image && typeof image.getRotation === 'function') {
+        const rot = Number(image.getRotation());
+        if (Number.isFinite(rot)) return rot;
+      }
+    }
+  }
+  return 0;
+}
+
+function readStyleImageScale(rawStyle: unknown): number {
+  const styles = Array.isArray(rawStyle) ? rawStyle : [rawStyle];
+  for (let i = 0; i < styles.length; i += 1) {
+    const item = styles[i];
+    if (item instanceof Style) {
+      const image = item.getImage();
+      if (image && typeof image.getScale === 'function') {
+        const raw = image.getScale();
+        const value = Array.isArray(raw) ? Number(raw[0]) : Number(raw);
+        if (Number.isFinite(value) && value > 0) return value;
+      }
+    }
+  }
+  return 1;
+}
 
 class PlotEdit extends Observable {
   declare on: Observable['on'] &
@@ -52,6 +144,10 @@ class PlotEdit extends Observable {
   private _controlPointStyle?: PlotControlPointStyle;
 
   private canvasRenderer?: CanvasControlPointRenderer;
+
+  private domBoundFeature: Feature | null = null;
+
+  private suppressDomSync = false;
 
   snap?: PlotSnapOptions;
 
@@ -184,10 +280,35 @@ class PlotEdit extends Observable {
     return this.canvasRenderer;
   }
 
+  private onDomFeaturePropertyChange = () => {
+    if (
+      this._controlPointRenderer !== 'dom' ||
+      !this.activePlot ||
+      this.suppressDomSync ||
+      this.activeControlPointId ||
+      this.startPoint
+    ) {
+      return;
+    }
+    this.rebuild();
+  };
+
+  private unbindDomFeature() {
+    if (this.domBoundFeature && typeof (this.domBoundFeature as any).un === 'function') {
+      (this.domBoundFeature as any).un('propertychange', this.onDomFeaturePropertyChange);
+    }
+    this.domBoundFeature = null;
+  }
+
   private mountActiveRenderer(plot: Feature) {
     if (this._controlPointRenderer === 'canvas') {
       this.getOrCreateCanvasRenderer().mount(plot);
       return;
+    }
+    this.unbindDomFeature();
+    this.domBoundFeature = plot;
+    if (typeof (plot as any).on === 'function') {
+      (plot as any).on('propertychange', this.onDomFeaturePropertyChange);
     }
     this.map.on('pointermove', this.plotMouseOverOutHandler);
     this.initHelperDom();
@@ -200,6 +321,7 @@ class PlotEdit extends Observable {
       this.canvasRenderer?.unmount();
       return;
     }
+    this.unbindDomFeature();
     if (this.activePlot && (this.activeControlPointId || this.startPoint)) {
       this.ctx?.store.commit(this.activePlot);
     }
@@ -228,20 +350,17 @@ class PlotEdit extends Observable {
 
   private handles(points: Point[]) {
     if (!this.vertexTools || !editableVertices(this.activePlot.getGeometry())) return;
-    const closed = this.activePlot.getGeometry().getType() === 'Polygon';
-    points.forEach(([x, y], i) => {
-      if (!closed && i === points.length - 1) return;
-      const b = points[(i + 1) % points.length];
-      const position: Point = [(x + b[0]) / 2, (y + b[1]) / 2];
+    const midpoints = getControlPointMidpoints(points, this.activePlot.getGeometry());
+    midpoints.forEach((mid) => {
       const element = document.createElement('button');
       element.type = 'button';
       element.className = 'ol-plot-midpoint';
       element.textContent = '+';
-      element.title = `在顶点 ${i + 1} 后插入`;
-      const overlay = new Overlay({ position, element, positioning: 'center-center' });
+      element.title = `在顶点 ${mid.index + 1} 后插入`;
+      const overlay = new Overlay({ position: mid.coordinate, element, positioning: 'center-center' });
       element.onclick = (e) => {
         e.stopPropagation();
-        this.insertVertex(i + 1, overlay.getPosition() as Point);
+        this.insertVertex(mid.insertIndex, overlay.getPosition() as Point);
       };
       this.midpoints.push(overlay);
       this.map.addOverlay(overlay);
@@ -250,10 +369,10 @@ class PlotEdit extends Observable {
 
   private syncMidpoints() {
     const points = this.getControlPoints();
+    const computed = getControlPointMidpoints(points, this.activePlot?.getGeometry());
     this.midpoints.forEach((m, i) => {
-      const a = points[i];
-      const b = points[(i + 1) % points.length];
-      if (a && b) m.setPosition([(a[0] + b[0]) / 2, (a[1] + b[1]) / 2]);
+      const mid = computed[i];
+      if (mid) m.setPosition(mid.coordinate);
     });
   }
 
@@ -280,7 +399,7 @@ class PlotEdit extends Observable {
     if (map && map instanceof Map) {
       this.map = map;
     } else {
-      throw new Error('传入的不是地图对象！');
+      throw new Error('传入的不是地图对象！请确认传入的是原始 OpenLayers Map 实例且构建产物中未重复打包多份 ol 依赖。');
     }
     if (options?.controlPointRenderer === 'canvas') {
       this._controlPointRenderer = 'canvas';
@@ -417,11 +536,17 @@ class PlotEdit extends Observable {
     const cPnts = this.getControlPoints();
     this.handles(cPnts);
     if (cPnts && Array.isArray(cPnts) && cPnts.length > 0) {
+      const lockedVertices = Array.isArray(this.activePlot?.get('lockedVertices'))
+        ? (this.activePlot.get('lockedVertices') as number[])
+        : [];
       cPnts.forEach((item, index) => {
         const id = `${BASE_HELP_CONTROL_POINT_ID}-${this.helperId}-${index}`;
         this.elementTable[id] = index;
         const element = htmlUtils.getElement(id);
         if (element) {
+          if (lockedVertices.includes(index)) {
+            element.dataset.locked = 'true';
+          }
           if (this.vertexTools) {
             element.dataset.vertex = String(index + 1);
             if (editableVertices(this.activePlot.getGeometry())) {
@@ -445,7 +570,6 @@ class PlotEdit extends Observable {
           });
           this.controlPoints.push(pnt);
           this.map.addOverlay(pnt);
-          this.map.render();
           element.onclick = (e) => e.stopPropagation();
           htmlUtils.on(element, 'contextmenu', this.handleContextmenu);
           touchDrag(
@@ -461,6 +585,7 @@ class PlotEdit extends Observable {
           htmlUtils.on(element, 'mousemove', this.controlPointMouseMoveHandler2);
         }
       });
+      this.map.render?.();
     }
   }
 
@@ -578,7 +703,10 @@ class PlotEdit extends Observable {
     return this.replacePoints(points.map(([x, y]) => [x, y]));
   }
 
-  private replacePoints(points: Point[], change?: { index: number; delta: number }) {
+  private replacePoints(
+    points: Point[],
+    change?: { index: number; delta: number; op?: 'insert' | 'remove'; point?: Point },
+  ) {
     const feature = this.activePlot;
     if (!feature || feature.get('locked') || !points.every((p) => p.every(Number.isFinite))) return false;
     const shape = feature.getGeometry();
@@ -592,17 +720,89 @@ class PlotEdit extends Observable {
       )
     )
       return false;
-    this.ctx?.store.begin(feature);
-    shape.setPoints(points);
-    const valid = validGeometry(shape);
-    if (!valid) shape.setPoints(previous);
-    else if (change && Array.isArray(feature.get('lockedVertices'))) {
-      feature.set(
-        'lockedVertices',
-        feature.get('lockedVertices').map((i: number) => (i >= change.index ? i + change.delta : i)),
-      );
+
+    const plotType = String(shape.getPlotType?.() ?? feature.get('plotType') ?? '');
+    const def = this.ctx?.plotDraw?.registry?.get(plotType);
+    const geomType = shape.getType?.();
+    const isLine = geomType !== 'Polygon' && geomType !== 'MultiPolygon';
+    const prevFeatureHasParams = feature.get('params') !== undefined;
+    const prevFeatureParams = cloneJsonValue(feature.get('params'));
+    const prevGeomEnvelope = cloneGeomEnvelope(shape.get('params'));
+    const currentParams = cloneParamsRecord(feature.get('params')) ?? cloneParamsRecord(shape.get('params')?.params);
+
+    let nextParams: Record<string, unknown> | undefined;
+    let paramsMutated = false;
+
+    if (change?.op) {
+      const workingParams: Record<string, unknown> = currentParams ? { ...currentParams } : {};
+      if (isValidPartsMatrix(workingParams.parts, previous.length, isLine)) {
+        const splicedParts = spliceCompoundParts(workingParams.parts, change.op, change.index, isLine);
+        if (!splicedParts) return false;
+        workingParams.parts = splicedParts;
+        nextParams = workingParams;
+        paramsMutated = true;
+      }
+      if (def?.onVertexSplice && change.point) {
+        const beforeHook = cloneJsonValue(workingParams);
+        const hookResult = def.onVertexSplice(
+          change.op,
+          change.index,
+          [change.point[0], change.point[1]],
+          workingParams,
+        );
+        if (hookResult && typeof hookResult === 'object' && !Array.isArray(hookResult)) {
+          nextParams = cloneJsonValue(hookResult) as Record<string, unknown>;
+          if (workingParams.parts && nextParams.parts === undefined) {
+            nextParams.parts = cloneJsonValue(workingParams.parts);
+          }
+          paramsMutated = true;
+        } else if (!valuesEqual(beforeHook, workingParams)) {
+          nextParams = workingParams;
+          paramsMutated = true;
+        }
+      }
     }
-    this.ctx?.store.commit(feature);
+
+    this.suppressDomSync = true;
+    let valid = false;
+    try {
+      this.ctx?.store.begin(feature);
+      if (paramsMutated && nextParams !== undefined) {
+        syncFeatureShapeParams(feature, shape, nextParams, true);
+      }
+      shape.setPoints(points);
+      valid = validGeometry(shape);
+      if (!valid) {
+        if (paramsMutated) {
+          if (prevFeatureHasParams) feature.set('params', prevFeatureParams);
+          else feature.unset('params');
+          if (prevGeomEnvelope !== undefined) shape.set('params', prevGeomEnvelope);
+          else shape.unset('params');
+        }
+        shape.setPoints(previous);
+      } else {
+        if (change && Array.isArray(feature.get('lockedVertices'))) {
+          feature.set(
+            'lockedVertices',
+            feature.get('lockedVertices').map((i: number) => (i >= change.index ? i + change.delta : i)),
+          );
+        }
+        if (
+          paramsMutated &&
+          nextParams !== undefined &&
+          isManagedStyle(feature) &&
+          typeof feature.getStyle() !== 'function'
+        ) {
+          const resolved = this.ctx?.plotDraw?.registry?.resolveStyle(plotType, {
+            params: cloneParamsRecord(nextParams),
+          });
+          if (resolved) feature.setStyle(resolved);
+        }
+      }
+      this.ctx?.store.commit(feature);
+    } finally {
+      this.suppressDomSync = false;
+    }
     this.rebuild();
     return valid;
   }
@@ -618,7 +818,7 @@ class PlotEdit extends Observable {
     )
       return false;
     points.splice(index, 0, point);
-    return this.replacePoints(points, { index, delta: 1 });
+    return this.replacePoints(points, { index, delta: 1, op: 'insert', point });
   }
 
   removeVertex(index: number) {
@@ -632,8 +832,9 @@ class PlotEdit extends Observable {
     )
       return false;
     if (this.activePlot.get('lockedVertices')?.includes(index)) return false;
+    const removedPoint = points[index];
     points.splice(index, 1);
-    return this.replacePoints(points, { index, delta: -1 });
+    return this.replacePoints(points, { index, delta: -1, op: 'remove', point: removedPoint });
   }
 
   private transform(degrees: number, factor: number, center?: Point) {
@@ -651,30 +852,289 @@ class PlotEdit extends Observable {
     );
   }
 
-  rotate(degrees: number, center?: Point) {
-    if (!this.activePlot) return false;
-    const geom = this.activePlot.getGeometry();
-    const caps = geom.get('capabilities');
+  private replacePointsAndRotation(points: Point[], nextRotation: number) {
+    const feature = this.activePlot;
+    if (!feature || feature.get('locked') || !points.every((p) => p.every(Number.isFinite))) return false;
+    const shape = feature.getGeometry();
+    if (points.length < minimumPoints(shape)) return false;
+    const previous = shape.getPoints();
     if (
-      caps?.rotatable === false ||
-      (geom.getType() === 'Point' && caps?.rotatable !== true) ||
-      ['RectAngle', 'Ellipse', 'Point', 'Pennant'].includes(geom.getPlotType())
+      previous.some(
+        ([x, y]: Point, i: number) =>
+          feature.get('lockedVertices')?.includes(i) && (points[i][0] !== x || points[i][1] !== y),
+      )
     )
       return false;
+
+    const prevFeatureHasParams = feature.get('params') !== undefined;
+    const prevFeatureParams = cloneJsonValue(feature.get('params'));
+    const prevGeomEnvelope = cloneGeomEnvelope(shape.get('params'));
+    const baseParams = cloneParamsRecord(feature.get('params')) ?? cloneParamsRecord(shape.get('params')?.params) ?? {};
+    const nextParams = { ...baseParams, rotation: nextRotation };
+
+    this.suppressDomSync = true;
+    let valid = false;
+    try {
+      this.ctx?.store.begin(feature);
+      syncFeatureShapeParams(feature, shape, nextParams, true);
+      shape.setPoints(points);
+      valid = validGeometry(shape);
+      if (!valid) {
+        if (prevFeatureHasParams) feature.set('params', prevFeatureParams);
+        else feature.unset('params');
+        if (prevGeomEnvelope !== undefined) shape.set('params', prevGeomEnvelope);
+        else shape.unset('params');
+        shape.setPoints(previous);
+      }
+      this.ctx?.store.commit(feature);
+    } finally {
+      this.suppressDomSync = false;
+    }
+    this.rebuild();
+    return valid;
+  }
+
+  private rotatePointFeature(feature: Feature, geom: any, degrees: number, center?: Point) {
+    const points = this.getControlPoints();
+    if (points.length < 1 || !points.every((p) => p.every(Number.isFinite))) return false;
+    const [px, py] = points[0];
+    const [cx, cy] = center || [px, py];
+    const radians = (degrees * Math.PI) / 180;
+    const cos = Math.cos(radians);
+    const sin = Math.sin(radians);
+    const nextPoint: Point = [cx + (px - cx) * cos - (py - cy) * sin, cy + (px - cx) * sin + (py - cy) * cos];
+    const moved = nextPoint[0] !== px || nextPoint[1] !== py;
+    if (moved && feature.get('lockedVertices')?.includes(0)) return false;
+
+    if (feature.get('annotation')) {
+      return moved ? this.replacePoints([nextPoint]) : false;
+    }
+
+    const plotType = String(geom.getPlotType?.() ?? feature.get('plotType') ?? '');
+    if (isManagedStyle(feature)) {
+      const baseParams =
+        cloneParamsRecord(feature.get('params')) ?? cloneParamsRecord(geom.get('params')?.params) ?? {};
+      const rawStyle = feature.getStyle();
+      const prevRot =
+        baseParams.rotation !== undefined && Number.isFinite(Number(baseParams.rotation))
+          ? Number(baseParams.rotation)
+          : readStyleImageRotation(rawStyle);
+      // OpenLayers Icon/RegularShape rotation is positive clockwise, while PlotEdit.rotate(+deg) is CCW.
+      const nextRot = normalizeRadians(prevRot - radians);
+      const nextParams: Record<string, unknown> = { ...baseParams, rotation: nextRot };
+      const resolved =
+        typeof rawStyle !== 'function'
+          ? this.ctx?.plotDraw.registry.resolveStyle(plotType, { params: cloneParamsRecord(nextParams) })
+          : undefined;
+      this.ctx?.store.begin(feature);
+      syncFeatureShapeParams(feature, geom, nextParams, true);
+      geom.setPoints([nextPoint]);
+      if (resolved) feature.setStyle(resolved);
+      feature.changed();
+      this.ctx?.store.commit(feature);
+      this.rebuild();
+      return true;
+    }
+
+    const rawStyle = feature.getStyle() ?? this.ctx?.plotUtils.getBaseStyle(feature);
+    const clonedStyle = cloneStyleForImageTransform(rawStyle, (image) => {
+      if (typeof image.getRotation !== 'function' || typeof image.setRotation !== 'function') return false;
+      const prev = Number(image.getRotation()) || 0;
+      image.setRotation(normalizeRadians(prev - radians));
+      return true;
+    });
+
+    if (!clonedStyle && !moved) return false;
+
+    this.ctx?.store.begin(feature);
+    geom.setPoints([nextPoint]);
+    if (clonedStyle) feature.setStyle(clonedStyle);
+    feature.changed();
+    this.ctx?.store.commit(feature);
+    this.rebuild();
+    return true;
+  }
+
+  private scalePointFeature(
+    feature: Feature,
+    geom: any,
+    factor: number,
+    center?: Point,
+    axis: 'x' | 'y' | 'both' = 'both',
+    rotation = 0,
+  ) {
+    if (!Number.isFinite(factor) || factor <= 0) return false;
+    const points = this.getControlPoints();
+    if (points.length < 1 || !points.every((p) => p.every(Number.isFinite))) return false;
+    const [px, py] = points[0];
+    const [cx, cy] = center || [px, py];
+    let nextPoint: Point;
+    if (axis !== 'both') {
+      const angle = rotation + (axis === 'y' ? Math.PI / 2 : 0);
+      const ux = Math.cos(angle);
+      const uy = Math.sin(angle);
+      const shift = ((px - cx) * ux + (py - cy) * uy) * (factor - 1);
+      nextPoint = [px + shift * ux, py + shift * uy];
+    } else {
+      nextPoint = [cx + (px - cx) * factor, cy + (py - cy) * factor];
+    }
+    const moved = nextPoint[0] !== px || nextPoint[1] !== py;
+    if (moved && feature.get('lockedVertices')?.includes(0)) return false;
+
+    if (feature.get('annotation')) {
+      return moved ? this.replacePoints([nextPoint]) : false;
+    }
+
+    const plotType = String(geom.getPlotType?.() ?? feature.get('plotType') ?? '');
+    if (isManagedStyle(feature)) {
+      const baseParams =
+        cloneParamsRecord(feature.get('params')) ?? cloneParamsRecord(geom.get('params')?.params) ?? {};
+      const rawStyle = feature.getStyle();
+      const prevScale =
+        Number.isFinite(Number(baseParams.scale)) && Number(baseParams.scale) > 0
+          ? Number(baseParams.scale)
+          : readStyleImageScale(rawStyle);
+      const rawNextScale = Math.max(0.1, Math.min(20, Number((prevScale * factor).toFixed(4))));
+      let nextParams: Record<string, unknown> = { ...baseParams, scale: rawNextScale };
+      const resolved =
+        typeof rawStyle !== 'function'
+          ? this.ctx?.plotDraw.registry.resolveStyle(plotType, { params: cloneParamsRecord(nextParams) })
+          : undefined;
+      if (resolved) {
+        const appliedScale = readStyleImageScale(resolved);
+        if (Number.isFinite(appliedScale) && appliedScale > 0) {
+          nextParams = { ...baseParams, scale: appliedScale };
+        }
+      }
+      this.ctx?.store.begin(feature);
+      syncFeatureShapeParams(feature, geom, nextParams, true);
+      geom.setPoints([nextPoint]);
+      if (resolved) feature.setStyle(resolved);
+      feature.changed();
+      this.ctx?.store.commit(feature);
+      this.rebuild();
+      return true;
+    }
+
+    const rawStyle = feature.getStyle() ?? this.ctx?.plotUtils.getBaseStyle(feature);
+    const clonedStyle = cloneStyleForImageTransform(rawStyle, (image) => {
+      if (typeof image.getScale !== 'function' || typeof image.setScale !== 'function') return false;
+      const raw = image.getScale();
+      const current = Array.isArray(raw) ? Number(raw[0]) || 1 : Number(raw) || 1;
+      const next = Math.max(0.1, Math.min(20, Number((current * factor).toFixed(4))));
+      image.setScale(next);
+      return true;
+    });
+
+    if (!clonedStyle && !moved) return false;
+
+    this.ctx?.store.begin(feature);
+    geom.setPoints([nextPoint]);
+    if (clonedStyle) feature.setStyle(clonedStyle);
+    feature.changed();
+    this.ctx?.store.commit(feature);
+    this.rebuild();
+    return true;
+  }
+
+  rotate(degrees: number, center?: Point) {
+    const feature = this.activePlot;
+    if (!feature || feature.get('locked') || !Number.isFinite(degrees)) return false;
+    const geom = feature.getGeometry();
+    const caps = geom.get('capabilities');
+    if (caps?.rotatable === false) return false;
+
+    if (geom.getType() === 'Point') {
+      return this.rotatePointFeature(feature, geom, degrees, center);
+    }
+
+    const plotType = String(geom.getPlotType?.() || '');
+    if (ORIENTED_TWO_POINT_TYPES.has(plotType)) {
+      const bounds = this.getBounds();
+      if (!bounds) return false;
+      const [cx, cy] = center || [(bounds[0] + bounds[2]) / 2, (bounds[1] + bounds[3]) / 2];
+      const radians = (degrees * Math.PI) / 180;
+      const cos = Math.cos(radians);
+      const sin = Math.sin(radians);
+      const nextPoints = this.getControlPoints().map(([x, y]): Point => [
+        cx + (x - cx) * cos - (y - cy) * sin,
+        cy + (x - cx) * sin + (y - cy) * cos,
+      ]);
+      const prevFeatureParams = cloneParamsRecord(feature.get('params'));
+      const prevRotation =
+        prevFeatureParams?.rotation !== undefined
+          ? readShapeRotation(prevFeatureParams)
+          : readShapeRotation(geom.get('params'));
+      const nextRotation = normalizeRadians(prevRotation + radians);
+      return this.replacePointsAndRotation(nextPoints, nextRotation);
+    }
+
     return this.transform(degrees, 1, center);
   }
 
   scale(factor: number, center?: Point, axis: 'x' | 'y' | 'both' = 'both', rotation = 0) {
-    if (this.activePlot?.getGeometry().get('capabilities')?.scalable === false) return false;
+    const feature = this.activePlot;
+    if (!feature || feature.get('locked')) return false;
+    const geom = feature.getGeometry();
+    if (geom.get('capabilities')?.scalable === false) return false;
+
+    if (geom.getType() === 'Point') {
+      return this.scalePointFeature(feature, geom, factor, center, axis, rotation);
+    }
+
     if (axis !== 'both') {
       const bounds = this.getBounds();
       if (!bounds || !Number.isFinite(factor) || factor <= 0) return false;
       const [cx, cy] = center ?? [(bounds[0] + bounds[2]) / 2, (bounds[1] + bounds[3]) / 2];
-      const angle = rotation + (axis === 'y' ? Math.PI / 2 : 0);
-      const ux = Math.cos(angle);
-      const uy = Math.sin(angle);
+      const worldAngle = rotation + (axis === 'y' ? Math.PI / 2 : 0);
+      const ux = Math.cos(worldAngle);
+      const uy = Math.sin(worldAngle);
+      const plotType = String(geom.getPlotType?.() || '');
+      const points = this.getControlPoints();
+
+      // Scalar-radius and 3-point circumcircle shapes cannot shear along a single axis
+      // without rotating randomly, warping sweep angles, or jumping their circumcenter.
+      if (UNIFORM_SCALE_PLOT_TYPES.has(plotType) && points.length > 0) {
+        const anchor: Point = RADIAL_CENTER_FIRST_TYPES.has(plotType)
+          ? points[0]
+          : [(bounds[0] + bounds[2]) / 2, (bounds[1] + bounds[3]) / 2];
+        const shift = ((anchor[0] - cx) * ux + (anchor[1] - cy) * uy) * (factor - 1);
+        const nextAnchorX = anchor[0] + shift * ux;
+        const nextAnchorY = anchor[1] + shift * uy;
+        return this.replacePoints(
+          points.map(([x, y]) => [nextAnchorX + (x - anchor[0]) * factor, nextAnchorY + (y - anchor[1]) * factor]),
+        );
+      }
+
+      // Oriented 2-point shapes scale along their own rotated local axis to avoid area collapse.
+      if (ORIENTED_TWO_POINT_TYPES.has(plotType) && points.length >= 2) {
+        const featureParams = cloneParamsRecord(feature.get('params'));
+        const shapeRotation =
+          featureParams?.rotation !== undefined
+            ? readShapeRotation(featureParams)
+            : readShapeRotation(geom.get('params'));
+        if (Math.abs(shapeRotation) > 1e-12) {
+          const mx = (points[0][0] + points[1][0]) / 2;
+          const my = (points[0][1] + points[1][1]) / 2;
+          const shift = ((mx - cx) * ux + (my - cy) * uy) * (factor - 1);
+          const nextMx = mx + shift * ux;
+          const nextMy = my + shift * uy;
+          const localAngle = shapeRotation + (axis === 'y' ? Math.PI / 2 : 0);
+          const lux = Math.cos(localAngle);
+          const luy = Math.sin(localAngle);
+          return this.replacePoints(
+            points.map(([x, y]) => {
+              const dx = x - mx;
+              const dy = y - my;
+              const localShift = (dx * lux + dy * luy) * (factor - 1);
+              return [nextMx + dx + localShift * lux, nextMy + dy + localShift * luy];
+            }),
+          );
+        }
+      }
+
       return this.replacePoints(
-        this.getControlPoints().map(([x, y]) => {
+        points.map(([x, y]) => {
           const shift = ((x - cx) * ux + (y - cy) * uy) * (factor - 1);
           return [x + shift * ux, y + shift * uy];
         }),
@@ -828,6 +1288,7 @@ class PlotEdit extends Observable {
     }
     this.activePlot = null;
     this.mouseOver = false;
+    this.unbindDomFeature();
     this.canvasRenderer?.unmount();
     this.closeVertexMenu();
     this.destroyHelperDom();

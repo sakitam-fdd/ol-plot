@@ -54,6 +54,10 @@ export interface PlotOptions {
   zoomToExtent?: boolean;
   /** Minimum pointer movement, in CSS pixels, accepted as a new control point. */
   pointTolerance?: number;
+  /** Douglas-Peucker simplification tolerance in CSS pixels for FreeHandLine/FreePolygon commits (0 disables). Default: 2.5. */
+  simplifyTolerancePx?: number;
+  /** Wrap vector features horizontally across the antimeridian. Default: false. */
+  wrapX?: boolean;
   /** Control point renderer mode for PlotEdit ('dom' | 'canvas'). Default: 'dom'. */
   editRenderer?: PlotControlPointRenderer;
   /** Optional style overrides for canvas control points. */
@@ -66,15 +70,26 @@ export interface PlotFeatureParams {
   continuous?: boolean;
   annotation?: PlotAnnotation;
   drawMethod?: 'click' | 'drag' | 'auto';
+  /** Override freehand Douglas-Peucker simplification tolerance in CSS px (0 disables). */
+  simplifyTolerancePx?: number;
   showAnchor?: boolean;
   mode?: string;
   behaviors?: string[];
   snap?: PlotSnapOptions;
   angleStep?: number;
   showVertices?: boolean;
+  /** Schema version of serialized shape params (used with PlotShapeDefinition.migrate). */
+  version?: number;
   params?: Record<string, unknown>;
   validate?: (points: Coordinate[], type: PlotTypes) => boolean;
   [key: string]: unknown;
+}
+
+export interface PlotGeoJSONOptions {
+  /** Custom feature property keys to include in GeoJSON feature properties. */
+  propertyKeys?: string[];
+  /** Preserve plotType, control points, params, and attributes for lossless GeoJSON round-trips. */
+  preservePlotMeta?: boolean;
 }
 
 export interface PlotScene {
@@ -93,6 +108,7 @@ export interface PlotSerializedFeature {
   properties: Record<string, unknown> & {
     type?: PlotTypes | string;
     points?: Coordinate[];
+    version?: number;
   };
 }
 
@@ -136,6 +152,17 @@ export interface PlotShapeDefinition {
   geometry: 'Point' | 'LineString' | 'Polygon';
   minPoints: number;
   maxPoints?: number;
+  /** Schema version for shape params migration (defaults to 1). */
+  version?: number;
+  /** Migrate persisted shape params from an older schema version before restoration. */
+  migrate?: (params: Record<string, unknown>, fromVersion: number) => Record<string, unknown>;
+  /** Synchronize custom per-vertex params when PlotEdit inserts or removes a vertex. */
+  onVertexSplice?: (
+    op: 'insert' | 'remove',
+    index: number,
+    point: Coordinate,
+    params: Record<string, unknown>,
+  ) => Record<string, unknown> | void;
   defaultParams?: Record<string, unknown>;
   capabilities?: PlotShapeCapabilities;
   style?: (params: PlotFeatureParams) => StyleLike;

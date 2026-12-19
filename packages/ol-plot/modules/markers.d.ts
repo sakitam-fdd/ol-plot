@@ -6,6 +6,7 @@ export declare const SPECIAL_MARKER_TYPES: readonly ['Marker', 'Favorite', 'Warn
 export interface MarkerStyleParams {
   color?: string;
   scale?: number;
+  rotation?: number;
   label?: string;
   variant?: 'star' | 'heart';
 }

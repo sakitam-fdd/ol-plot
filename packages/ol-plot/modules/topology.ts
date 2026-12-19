@@ -10,6 +10,8 @@ import { fromLonLat, getPointResolution, getUserProjection, toLonLat } from 'ol/
 import { getArea, getDistance, getLength, offset as sphereOffset } from 'ol/sphere.js';
 import type Plot from '../src/base';
 import type { Coordinate, PlotFeatureParams } from '../src/types';
+import { compoundTypes } from '../src/core/compound';
+import { cloneParamsRecord, mergeShapeParams, syncFeatureShapeParams } from '../src/core/managedParams';
 
 export type Operation = 'union' | 'intersection' | 'difference' | 'xor' | 'repair';
 
@@ -200,11 +202,21 @@ function addVectorShape(
   template?: Feature,
   name?: string,
 ): Feature {
-  const shape = plot.plotDraw.registry.restore(type, points, params);
+  const templateRawParams = cloneParamsRecord(
+    template?.get('params') ?? (template?.getGeometry() as any)?.get?.('params')?.params,
+  );
+  if (templateRawParams && !compoundTypes.includes(type) && params?.params?.parts === undefined) {
+    delete templateRawParams.parts;
+  }
+  const mergedParams = mergeShapeParams(templateRawParams, params?.params);
+  const restoreParams: PlotFeatureParams =
+    mergedParams !== undefined ? { ...params, params: mergedParams } : params;
+  const shape = plot.plotDraw.registry.restore(type, points, restoreParams);
   if (!shape) throw new Error(`无法创建目标图形: ${type}`);
   const feat = new Feature(shape);
   feat.set('isPlot', true);
   feat.set('plotType', type);
+  const syncedParams = syncFeatureShapeParams(feat, shape, mergedParams);
   const meta = copyMeta(template);
   if (meta.group !== undefined) feat.set('group', meta.group);
   if (name) feat.set('name', name);
@@ -212,9 +224,11 @@ function addVectorShape(
   const st = cloneFeatureStyle(template);
   if (st) feat.setStyle(st);
   else {
-    const resolved = plot.plotDraw.registry.resolveStyle(type, params);
+    const styleInput: PlotFeatureParams =
+      syncedParams !== undefined ? { ...restoreParams, params: cloneParamsRecord(syncedParams) } : restoreParams;
+    const resolved = plot.plotDraw.registry.resolveStyle(type, styleInput);
     if (resolved) {
-      feat.set('markerManagedStyle', true);
+      feat.set('managedStyle', true);
       feat.setStyle(resolved);
     }
   }

@@ -13,6 +13,7 @@ export const SPECIAL_MARKER_TYPES = [
 export interface MarkerStyleParams {
   color?: string;
   scale?: number;
+  rotation?: number;
   label?: string;
   variant?: 'star' | 'heart';
 }
@@ -55,6 +56,7 @@ export function createMarkerStyle(kind: string, params: MarkerStyleParams & Reco
       ? params.color.trim()
       : fallback;
   const scale = clamp(Number(params.scale) || 1, 0.5, 2.5);
+  const rotation = Number.isFinite(Number(params.rotation)) ? Number(params.rotation) : 0;
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}"><g fill="${color}" stroke="#fff" stroke-width="2" stroke-linejoin="round" stroke-linecap="round">${markerBody(kind, color, params.variant)}</g></svg>`;
   const label = typeof params.label === 'string' ? params.label.trim() : '';
   return new Style({
@@ -64,6 +66,7 @@ export function createMarkerStyle(kind: string, params: MarkerStyleParams & Reco
       anchorXUnits: 'fraction',
       anchorYUnits: 'fraction',
       scale,
+      rotation,
     }),
     text: label
       ? new Text({
@@ -96,7 +99,7 @@ export function registerMarkerShapes(registry: ShapeRegistry) {
       minPoints: 1,
       maxPoints: 1,
       defaultParams,
-      capabilities: { draggable: true, rotatable: false, scalable: false, editableVertices: false },
+      capabilities: { draggable: true, rotatable: true, scalable: true, editableVertices: false },
       style: (merged) => createMarkerStyle(type, merged.params),
       generate: ([pt]) => pt,
     };

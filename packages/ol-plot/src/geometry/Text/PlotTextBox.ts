@@ -218,6 +218,7 @@ class PlotTextBox extends Overlay {
         'handleResizeMouseDown_',
         'handleResizeMouseMove_',
         'handleResizeMouseUp_',
+        'handleResizeKeyDown_',
         'resizeButtonMoveHandler_',
       ],
       this,
@@ -303,12 +304,15 @@ class PlotTextBox extends Overlay {
    * @param options
    */
   createCloseButton(options: PlotTextBoxOptions) {
-    const _closeSpan = document.createElement('span');
-    _closeSpan.className = 'ol-plot-text-editor-close';
-    if (options.id) _closeSpan.setAttribute('data-id', options.id);
-    off(_closeSpan, 'click', this.closeCurrentPlotText);
-    on(_closeSpan, 'click', this.closeCurrentPlotText);
-    this.element.appendChild(_closeSpan);
+    const _closeBtn = document.createElement('button');
+    _closeBtn.type = 'button';
+    _closeBtn.className = 'ol-plot-text-editor-close';
+    _closeBtn.setAttribute('aria-label', '关闭文本框');
+    _closeBtn.title = '关闭文本框';
+    if (options.id) _closeBtn.setAttribute('data-id', options.id);
+    off(_closeBtn, 'click', this.closeCurrentPlotText);
+    on(_closeBtn, 'click', this.closeCurrentPlotText);
+    this.element.appendChild(_closeBtn);
   }
 
   /**
@@ -316,16 +320,21 @@ class PlotTextBox extends Overlay {
    * @param options
    */
   createResizeButton(options: PlotTextBoxOptions) {
-    const _resizeSpan = document.createElement('span');
-    _resizeSpan.className = 'ol-plot-text-editor-resize';
-    if (options.id) _resizeSpan.setAttribute('data-id', options.id);
-    off(_resizeSpan, 'mousedown', this.handleResizeMouseDown_);
-    off(_resizeSpan, 'mousemove', this.handleResizeMouseMove_);
-    on(_resizeSpan, 'mousedown', this.handleResizeMouseDown_);
-    on(_resizeSpan, 'mousemove', this.handleResizeMouseMove_);
-    this.element.appendChild(_resizeSpan);
+    const _resizeBtn = document.createElement('button');
+    _resizeBtn.type = 'button';
+    _resizeBtn.className = 'ol-plot-text-editor-resize';
+    _resizeBtn.setAttribute('aria-label', '调整文本框大小');
+    _resizeBtn.title = '调整文本框大小';
+    if (options.id) _resizeBtn.setAttribute('data-id', options.id);
+    off(_resizeBtn, 'mousedown', this.handleResizeMouseDown_);
+    off(_resizeBtn, 'mousemove', this.handleResizeMouseMove_);
+    off(_resizeBtn, 'keydown', this.handleResizeKeyDown_);
+    on(_resizeBtn, 'mousedown', this.handleResizeMouseDown_);
+    on(_resizeBtn, 'mousemove', this.handleResizeMouseMove_);
+    on(_resizeBtn, 'keydown', this.handleResizeKeyDown_);
+    this.element.appendChild(_resizeBtn);
     touchDrag(
-      _resizeSpan,
+      _resizeBtn,
       (e) => {
         this.startLayout();
         this.currentPixel_ = this.getMap()!.getEventPixel(e);
@@ -335,11 +344,13 @@ class PlotTextBox extends Overlay {
       },
       () => this.handleResizeMouseUp_(),
     );
-    const grip = document.createElement('span');
+    const grip = document.createElement('button');
+    grip.type = 'button';
     grip.textContent = '✥';
     grip.title = '移动文本';
-    grip.style.cssText = 'position:absolute;top:0;left:0;background:white;color:#2458ac;padding:4px';
-    if (navigator.maxTouchPoints > 0) this.element.appendChild(grip);
+    grip.setAttribute('aria-label', '移动文本');
+    grip.style.cssText = 'position:absolute;top:0;left:0;background:white;color:#2458ac;padding:4px;border:0';
+    if (typeof navigator !== 'undefined' && navigator.maxTouchPoints > 0) this.element.appendChild(grip);
     touchDrag(
       grip,
       () => this.startLayout(),
@@ -408,6 +419,28 @@ class PlotTextBox extends Overlay {
     this.currentPixel_ = [];
   }
 
+  handleResizeKeyDown_(event: KeyboardEvent) {
+    const step = event.shiftKey ? 24 : 10;
+    let dx = 0;
+    let dy = 0;
+    if (event.key === 'ArrowRight') dx = step;
+    else if (event.key === 'ArrowLeft') dx = -step;
+    else if (event.key === 'ArrowDown') dy = step;
+    else if (event.key === 'ArrowUp') dy = -step;
+    else return;
+    const element_ = this.getTextAreaFromContent_();
+    if (!element_) return;
+    event.preventDefault();
+    event.stopPropagation();
+    this.startLayout();
+    const nextWidth = Math.max(40, (element_.offsetWidth || parseFloat(element_.style.width) || 60) + dx);
+    const nextHeight = Math.max(24, (element_.offsetHeight || parseFloat(element_.style.height) || 32) + dy);
+    setStyle(element_, 'width', `${nextWidth}px`);
+    setStyle(element_, 'height', `${nextHeight}px`);
+    this.finishLayout();
+    this.getMap()?.render();
+  }
+
   /**
    * 处理关闭事件
    * @param event
@@ -415,7 +448,11 @@ class PlotTextBox extends Overlay {
   closeCurrentPlotText(event) {
     const map = this.getMap();
     if (!map) return;
-    if (event && hasClass(event.target, 'ol-plot-text-editor-close')) {
+    const target = event?.currentTarget || event?.target;
+    if (
+      event &&
+      (hasClass(target, 'ol-plot-text-editor-close') || hasClass(event.target, 'ol-plot-text-editor-close'))
+    ) {
       this.recordPresence(false);
       map.removeOverlay(this);
       this.dispose();

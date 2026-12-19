@@ -1,4 +1,4 @@
-import { compoundShape, compoundTypes } from './compound';
+import { compoundShape, compoundTypes, isValidPartsMatrix } from './compound';
 import { cloneParamsRecord, mergeShapeParams } from './managedParams';
 import * as Geometry from '../geometry';
 import { PlotTypes, type PlotTypesSource } from '../utils/PlotTypes';
@@ -150,7 +150,44 @@ export class ShapeRegistry {
   }
 
   restore(type: string, points: Coordinate[], params: PlotFeatureParams) {
-    return compoundTypes.includes(type) ? compoundShape(type, points, params) : this.create(type, points, params);
+    if (compoundTypes.includes(type)) {
+      return compoundShape(type, points, params);
+    }
+    const definition = this.definitions.get(type);
+    if (definition) {
+      let nextParams: PlotFeatureParams = params ? { ...params } : {};
+      const targetVersion = definition.version ?? 1;
+      const fromVersion =
+        typeof nextParams.version === 'number' && Number.isFinite(nextParams.version) ? nextParams.version : 1;
+      if (definition.migrate && fromVersion < targetVersion) {
+        const migrated = definition.migrate(cloneParamsRecord(nextParams.params) ?? {}, fromVersion);
+        nextParams = {
+          ...nextParams,
+          version: targetVersion,
+          params: cloneParamsRecord(migrated) ?? {},
+        };
+      }
+      const rawParts = nextParams.params?.parts;
+      const isLine = definition.geometry === 'LineString';
+      if (
+        definition.capabilities?.compound === true &&
+        definition.geometry !== 'Point' &&
+        isValidPartsMatrix(rawParts, points.length, isLine)
+      ) {
+        const mergedParams = mergeShapeParams(definition.defaultParams, nextParams.params);
+        const merged: PlotFeatureParams =
+          mergedParams !== undefined ? { ...nextParams, params: mergedParams } : { ...nextParams };
+        const geometryKind = isLine ? 'MultiLineString' : rawParts.length > 1 ? 'MultiPolygon' : 'Polygon';
+        const shape = compoundShape(type, points, merged, {
+          geometryKind,
+          capabilities: definition.capabilities,
+        });
+        if (definition.version !== undefined) shape.set('shapeVersion', definition.version);
+        return shape;
+      }
+      return this.create(type, points, nextParams);
+    }
+    return this.create(type, points, params);
   }
 
   create(type: string, points: Coordinate[], params: PlotFeatureParams) {
@@ -174,6 +211,7 @@ export class ShapeRegistry {
       (shape as { fixPointCount?: number }).fixPointCount = undefined;
     shape.set('minimumPoints', definition.minPoints);
     if (definition.capabilities) shape.set('capabilities', definition.capabilities);
+    if (definition.version !== undefined) shape.set('shapeVersion', definition.version);
     shape.generate = () => {
       const currentParams = (shape.get('params') as PlotFeatureParams | undefined) || merged;
       const coords = definition.generate(shape.getPoints(), currentParams, { projection: this.getProjection?.() });

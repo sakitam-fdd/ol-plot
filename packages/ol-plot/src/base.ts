@@ -5,16 +5,19 @@ import * as scene from './core/scene';
 import type { mountEditControl, EditControlOptions, PlotEditControl } from './core/editControl';
 import PlotDraw from './core/PlotDraw';
 import type { PlotHistory } from './core/PlotHistory';
-import { PlotStore } from './core/PlotStore';
+import { PlotStore, type PlotStoreChangeEvent, type PlotStoreSelectionChangeEvent } from './core/PlotStore';
 import PlotEdit from './core/PlotEdit';
 import PlotUtils from './core/PlotUtils';
+import { ShapeRegistry } from './core/shapes';
+import { getPlotParams, getPlotType, patchPlotParams } from './core/helpers';
 import { PlotTypes } from './utils/PlotTypes';
 import * as Geometry from './geometry';
 
 import StyleFactory from './utils/factory';
-import type { PlotOptions } from './types';
+import type { PlotGeoJSONOptions, PlotOptions } from './types';
 
 export type { EditControlOptions, PlotEditControl, EditControlEvent } from './core/editControl';
+export type { PlotStoreChangeEvent, PlotStoreSelectionChangeEvent };
 
 class olPlot extends Observable {
   static PlotTypes = PlotTypes;
@@ -33,9 +36,12 @@ class olPlot extends Observable {
 
   readonly history: PlotHistory;
 
+  readonly registry: ShapeRegistry;
+
   constructor(map: Map, options: PlotOptions = {}) {
     super();
     this.plotDraw = new PlotDraw(map, options, this);
+    this.registry = this.plotDraw.registry;
     this.plotEdit = new PlotEdit(map, this, {
       controlPointRenderer: options.editRenderer,
       controlPointStyle: options.controlPointStyle,
@@ -64,12 +70,12 @@ class olPlot extends Observable {
     scene.importScene(this, data);
   }
 
-  exportGeoJSON(propertyKeys: string[] = []) {
-    return scene.exportGeoJSON(this, propertyKeys);
+  exportGeoJSON(propertyKeysOrOptions?: string[] | PlotGeoJSONOptions, options?: { preservePlotMeta?: boolean }) {
+    return scene.exportGeoJSON(this, propertyKeysOrOptions, options);
   }
 
-  importGeoJSON(data: Parameters<typeof scene.importGeoJSON>[1]) {
-    scene.importGeoJSON(this, data);
+  importGeoJSON(data: Parameters<typeof scene.importGeoJSON>[1], options?: { preservePlotMeta?: boolean }) {
+    scene.importGeoJSON(this, data, options);
   }
 
   /** Release map interactions, overlays and event listeners owned by this instance. */
@@ -85,12 +91,24 @@ class olPlot extends Observable {
   }
 }
 
-export { PlotDraw, PlotEdit, PlotUtils, PlotTypes, Geometry, StyleFactory };
+export {
+  PlotDraw,
+  PlotEdit,
+  PlotUtils,
+  PlotTypes,
+  Geometry,
+  StyleFactory,
+  ShapeRegistry,
+  getPlotType,
+  getPlotParams,
+  patchPlotParams,
+};
 export type {
   Coordinate,
   OpenLayersMap,
   PlotDrawEvent,
   PlotFeatureParams,
+  PlotGeoJSONOptions,
   PlotShapeCapabilities,
   PlotGeometryContext,
   PlotShapeDefinition,
