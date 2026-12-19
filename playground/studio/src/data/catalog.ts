@@ -13,6 +13,8 @@ export type ToolCategory =
 
 export type AnnotationKind = 'label' | 'number' | 'callout' | 'dimension';
 
+export type FinishRule = 'auto-1' | 'auto-2' | 'auto-3' | 'auto-4' | 'dblclick' | 'drag';
+
 export interface PlotToolDefinition {
   id: string;
   drawType: PlotTypes | string;
@@ -23,6 +25,9 @@ export interface PlotToolDefinition {
   minPoints: number;
   maxPoints: number | null;
   supportsDrag: boolean;
+  finishRule: FinishRule;
+  pointPrompts: string[];
+  postDrawTip?: string;
   guideHint: string;
   behaviors?: string[];
   paramPreset?: 'sides' | 'annulus' | 'rounded' | 'star';
@@ -38,16 +43,34 @@ export interface AnnotationToolDefinition {
   drawType: PlotTypes.POINT | PlotTypes.POLYLINE;
   label: string;
   defaultText: string;
+  finishRule: FinishRule;
+  pointPrompts: string[];
   guideHint: string;
 }
 
 export interface WalkthroughStep {
   id: string;
+  stage: number;
   title: string;
+  shortTitle: string;
   summary: string;
+  tip: string;
   actionLabel: string;
-  actionType: 'tool' | 'select' | 'hole' | 'topology' | 'export';
+  secondaryActionLabel?: string;
+  actionType: 'draw' | 'edit' | 'style' | 'transform-hole' | 'spatial' | 'export';
   toolId?: string;
+}
+
+export interface CheatsheetItem {
+  keys: string[];
+  label: string;
+  note?: string;
+}
+
+export interface CheatsheetGroup {
+  id: string;
+  title: string;
+  items: CheatsheetItem[];
 }
 
 export interface ScenarioPreset {
@@ -62,6 +85,7 @@ export interface ScenarioPreset {
 export interface MeteorologicalUiCapabilities {
   isFront: boolean;
   isDirectional: boolean;
+  isWeatherArea?: boolean;
   hasPhase: boolean;
   hasSpacing: boolean;
   hasLinePattern: boolean;
@@ -204,6 +228,30 @@ export const METEOROLOGICAL_UI_CAPABILITIES: Record<MeteorologicalType, Meteorol
     hasValueUnit: false,
     hasIntensity: true,
   },
+  WeatherArea: {
+    isFront: false,
+    isDirectional: false,
+    isWeatherArea: true,
+    hasPhase: false,
+    hasSpacing: false,
+    hasLinePattern: false,
+    hasConvergenceCue: false,
+    hasDecorations: true,
+    hasValueUnit: false,
+    hasIntensity: true,
+  },
+  PrecipitationArea: {
+    isFront: false,
+    isDirectional: false,
+    isWeatherArea: true,
+    hasPhase: false,
+    hasSpacing: false,
+    hasLinePattern: false,
+    hasConvergenceCue: false,
+    hasDecorations: true,
+    hasValueUnit: false,
+    hasIntensity: true,
+  },
 };
 
 export const CATEGORY_LABELS: Record<ToolCategory | 'all', string> = {
@@ -230,9 +278,11 @@ export const PLOT_TOOL_CATALOG: PlotToolDefinition[] = [
     minPoints: 1,
     maxPoints: 1,
     supportsDrag: false,
+    finishRule: 'auto-1',
+    pointPrompts: ['单击地图任意位置放置图钉标记点（单击即成）'],
+    guideHint: '在地图任意位置单击放置图钉标记点，支持自定义颜色与标注名称。',
     markerKind: 'Marker',
     defaultColor: '#ef4444',
-    guideHint: '在地图任意位置单击放置图钉标记点，支持自定义颜色与标注名称。',
   },
   {
     id: 'Favorite',
@@ -244,10 +294,12 @@ export const PLOT_TOOL_CATALOG: PlotToolDefinition[] = [
     minPoints: 1,
     maxPoints: 1,
     supportsDrag: false,
+    finishRule: 'auto-1',
+    pointPrompts: ['单击地图任意位置放置星形收藏点（单击即成）'],
+    guideHint: '单击放置星形收藏点，可在右侧属性栏切换星形/心形、颜色与缩放比例。',
     markerKind: 'Favorite',
     variant: 'star',
     defaultColor: '#f59e0b',
-    guideHint: '单击放置星形收藏点，可在右侧属性栏切换星形/心形、颜色与缩放比例。',
   },
   {
     id: 'FavoriteHeart',
@@ -259,10 +311,12 @@ export const PLOT_TOOL_CATALOG: PlotToolDefinition[] = [
     minPoints: 1,
     maxPoints: 1,
     supportsDrag: false,
+    finishRule: 'auto-1',
+    pointPrompts: ['单击地图任意位置放置心形收藏点（单击即成）'],
+    guideHint: '单击放置心形收藏点，用于关注点位或常用站点收藏。',
     markerKind: 'Favorite',
     variant: 'heart',
     defaultColor: '#e11d48',
-    guideHint: '单击放置心形收藏点，用于关注点位或常用站点收藏。',
   },
   {
     id: 'WarningMarker',
@@ -274,9 +328,11 @@ export const PLOT_TOOL_CATALOG: PlotToolDefinition[] = [
     minPoints: 1,
     maxPoints: 1,
     supportsDrag: false,
+    finishRule: 'auto-1',
+    pointPrompts: ['单击地图放置风险告警点（单击即成）'],
+    guideHint: '单击放置告警点位，突出标注灾害隐患或异常监测节点。',
     markerKind: 'WarningMarker',
     defaultColor: '#ea580c',
-    guideHint: '单击放置告警点位，突出标注灾害隐患或异常监测节点。',
   },
   {
     id: 'TargetMarker',
@@ -288,9 +344,11 @@ export const PLOT_TOOL_CATALOG: PlotToolDefinition[] = [
     minPoints: 1,
     maxPoints: 1,
     supportsDrag: false,
+    finishRule: 'auto-1',
+    pointPrompts: ['单击地图放置准星靶标点（单击即成）'],
+    guideHint: '单击放置重点靶标点，适合空投区、勘测点与着陆靶点标注。',
     markerKind: 'TargetMarker',
     defaultColor: '#2563eb',
-    guideHint: '单击放置重点靶标点，适合空投区、勘测点与着陆靶点标注。',
   },
   {
     id: 'FlagMarker',
@@ -302,9 +360,11 @@ export const PLOT_TOOL_CATALOG: PlotToolDefinition[] = [
     minPoints: 1,
     maxPoints: 1,
     supportsDrag: false,
+    finishRule: 'auto-1',
+    pointPrompts: ['单击地图放置旗标打卡点（单击即成）'],
+    guideHint: '单击放置旗标打卡点，用于巡检节点或到达里程碑标记。',
     markerKind: 'FlagMarker',
     defaultColor: '#059669',
-    guideHint: '单击放置旗标打卡点，用于巡检节点或到达里程碑标记。',
   },
 
   // 气象标绘 (12 meteorological shapes)
@@ -318,10 +378,17 @@ export const PLOT_TOOL_CATALOG: PlotToolDefinition[] = [
     minPoints: 2,
     maxPoints: null,
     supportsDrag: false,
+    finishRule: 'dblclick',
+    pointPrompts: [
+      '单击确定【冷锋起点】（落点方向决定三角默认朝向）',
+      '单击添加【第 2 个锋面点】形成冷锋主体',
+      '继续沿锋线点击延伸曲线，结束后可一键「翻转符号侧」',
+    ],
+    postDrawTip: '冷锋已生成：若三角朝向相反，点上方或右侧「翻转符号侧」一键对调。',
     isMeteorological: true,
     meteoType: 'ColdFront',
     defaultColor: DEFAULT_METEOROLOGICAL_THEME.ColdFront.color,
-    guideHint: '依次单击至少 2 个控制点绘制平滑冷锋，右键回退，双击完成；选中后可一键翻转符号侧。',
+    guideHint: '依次单击至少 2 个控制点绘制平滑冷锋；完成后可在右侧一键翻转符号侧。',
   },
   {
     id: 'WarmFront',
@@ -333,10 +400,17 @@ export const PLOT_TOOL_CATALOG: PlotToolDefinition[] = [
     minPoints: 2,
     maxPoints: null,
     supportsDrag: false,
+    finishRule: 'dblclick',
+    pointPrompts: [
+      '单击确定【暖锋起点】（落点方向决定半圆默认朝向）',
+      '单击添加【第 2 个锋面点】形成暖锋主体',
+      '继续沿锋线点击延伸曲线，结束后可一键「翻转符号侧」',
+    ],
+    postDrawTip: '暖锋已生成：若半圆朝向相反，点上方或右侧「翻转符号侧」一键对调。',
     isMeteorological: true,
     meteoType: 'WarmFront',
     defaultColor: DEFAULT_METEOROLOGICAL_THEME.WarmFront.color,
-    guideHint: '依次单击至少 2 个控制点绘制平滑暖锋，右键回退，双击完成；选中后可一键翻转符号侧。',
+    guideHint: '依次单击至少 2 个控制点绘制平滑暖锋；完成后可在右侧一键翻转符号侧。',
   },
   {
     id: 'StationaryFront',
@@ -348,10 +422,17 @@ export const PLOT_TOOL_CATALOG: PlotToolDefinition[] = [
     minPoints: 2,
     maxPoints: null,
     supportsDrag: false,
+    finishRule: 'dblclick',
+    pointPrompts: [
+      '单击确定【静止锋起点】（红半圆与蓝三角异侧交替）',
+      '单击添加【第 2 个锋面点】形成红蓝分段锋线',
+      '继续点击延伸静止锋，结束后可「翻转符号侧」或切换起手相位',
+    ],
+    postDrawTip: '静止锋已生成：可一键「翻转符号侧」互换红蓝侧，或在右侧切换半圆/三角起手相位。',
     isMeteorological: true,
     meteoType: 'StationaryFront',
     defaultColor: DEFAULT_METEOROLOGICAL_THEME.StationaryFront.color,
-    guideHint: '依次单击至少 2 个控制点绘制静止锋，双击完成；可一键翻转暖锋半圆侧或切换半圆/三角相位。',
+    guideHint: '依次单击至少 2 个控制点绘制静止锋；选中后可一键翻转暖锋半圆侧或切换起手相位。',
   },
   {
     id: 'OccludedFront',
@@ -363,10 +444,17 @@ export const PLOT_TOOL_CATALOG: PlotToolDefinition[] = [
     minPoints: 2,
     maxPoints: null,
     supportsDrag: false,
+    finishRule: 'dblclick',
+    pointPrompts: [
+      '单击确定【锢囚锋起点】（同侧交替半圆与三角）',
+      '单击添加【第 2 个锋面点】形成紫色锢囚锋',
+      '继续点击延伸锋面，结束后可一键「翻转符号侧」或切相位',
+    ],
+    postDrawTip: '锢囚锋已生成：可一键「翻转符号侧」或在右侧切换半圆优先/三角优先。',
     isMeteorological: true,
     meteoType: 'OccludedFront',
     defaultColor: DEFAULT_METEOROLOGICAL_THEME.OccludedFront.color,
-    guideHint: '依次单击至少 2 个控制点绘制平滑锢囚锋，双击完成；可一键翻转符号侧或切换起手相位。',
+    guideHint: '依次单击至少 2 个控制点绘制平滑锢囚锋；选中后可一键翻转符号侧或切换起手相位。',
   },
   {
     id: 'RidgeAxis',
@@ -378,10 +466,16 @@ export const PLOT_TOOL_CATALOG: PlotToolDefinition[] = [
     minPoints: 2,
     maxPoints: null,
     supportsDrag: false,
+    finishRule: 'dblclick',
+    pointPrompts: [
+      '单击确定【高压脊轴线起点】',
+      '单击添加【第 2 个控制点】生成平滑脊轴',
+      '继续点击延伸高压脊轴线，完成后收尾',
+    ],
     isMeteorological: true,
     meteoType: 'RidgeAxis',
     defaultColor: DEFAULT_METEOROLOGICAL_THEME.RidgeAxis.color,
-    guideHint: '依次单击至少 2 个控制点绘制高压脊平滑轴线，双击完成；选中后可配置高度层与标签。',
+    guideHint: '依次单击至少 2 个控制点绘制高压脊平滑轴线；选中后可配置高度层与标签。',
   },
   {
     id: 'TroughAxis',
@@ -393,10 +487,16 @@ export const PLOT_TOOL_CATALOG: PlotToolDefinition[] = [
     minPoints: 2,
     maxPoints: null,
     supportsDrag: false,
+    finishRule: 'dblclick',
+    pointPrompts: [
+      '单击确定【低压槽起点】',
+      '单击添加【第 2 个控制点】生成虚线槽轴',
+      '继续点击延伸低压槽轴线，完成后收尾',
+    ],
     isMeteorological: true,
     meteoType: 'TroughAxis',
     defaultColor: DEFAULT_METEOROLOGICAL_THEME.TroughAxis.color,
-    guideHint: '依次单击至少 2 个控制点绘制低压槽平滑轴线，双击完成；选中后可配置高度层、线型与标签。',
+    guideHint: '依次单击至少 2 个控制点绘制低压槽平滑轴线；选中后可配置高度层、线型与标签。',
   },
   {
     id: 'ShearLine',
@@ -408,10 +508,16 @@ export const PLOT_TOOL_CATALOG: PlotToolDefinition[] = [
     minPoints: 2,
     maxPoints: null,
     supportsDrag: false,
+    finishRule: 'dblclick',
+    pointPrompts: [
+      '单击确定【切变线起点】',
+      '单击添加【第 2 个控制点】生成带短标记切变轴',
+      '继续点击延伸切变线，完成后可在右侧切换双虚线模式',
+    ],
     isMeteorological: true,
     meteoType: 'ShearLine',
     defaultColor: DEFAULT_METEOROLOGICAL_THEME.ShearLine.color,
-    guideHint: '依次单击至少 2 个控制点绘制切变线，双击完成；可在右侧切换短标记/平行双虚线模式与间距。',
+    guideHint: '依次单击至少 2 个控制点绘制切变线；可在右侧切换短标记/平行双虚线模式与间距。',
   },
   {
     id: 'ConvergenceLine',
@@ -423,10 +529,16 @@ export const PLOT_TOOL_CATALOG: PlotToolDefinition[] = [
     minPoints: 2,
     maxPoints: null,
     supportsDrag: false,
+    finishRule: 'dblclick',
+    pointPrompts: [
+      '单击确定【辐合线起点】',
+      '单击添加【第 2 个控制点】生成双侧辐合带',
+      '继续点击延伸辐合线，完成后可在右侧开关辅助箭头',
+    ],
     isMeteorological: true,
     meteoType: 'ConvergenceLine',
     defaultColor: DEFAULT_METEOROLOGICAL_THEME.ConvergenceLine.color,
-    guideHint: '依次单击至少 2 个控制点绘制辐合线，双击完成；可在右侧开关辅助辐合箭头与调整间距。',
+    guideHint: '依次单击至少 2 个控制点绘制辐合线；可在右侧开关辅助辐合箭头与调整间距。',
   },
   {
     id: 'SquallLine',
@@ -438,10 +550,16 @@ export const PLOT_TOOL_CATALOG: PlotToolDefinition[] = [
     minPoints: 2,
     maxPoints: null,
     supportsDrag: false,
+    finishRule: 'dblclick',
+    pointPrompts: [
+      '单击确定【强对流飑线起点】',
+      '单击添加【第 2 个控制点】生成点划线飑线',
+      '继续沿强对流带点击延伸，完成后收尾',
+    ],
     isMeteorological: true,
     meteoType: 'SquallLine',
     defaultColor: DEFAULT_METEOROLOGICAL_THEME.SquallLine.color,
-    guideHint: '依次单击至少 2 个控制点绘制强对流飑线，双击完成；选中后可配置时效、业务状态与线型。',
+    guideHint: '依次单击至少 2 个控制点绘制强对流飑线；选中后可配置时效、业务状态与线型。',
   },
   {
     id: 'JetAxis',
@@ -453,10 +571,17 @@ export const PLOT_TOOL_CATALOG: PlotToolDefinition[] = [
     minPoints: 2,
     maxPoints: null,
     supportsDrag: false,
+    finishRule: 'dblclick',
+    pointPrompts: [
+      '单击确定【急流上游起点】',
+      '单击确定【急流下游点】（箭头顺落点方向）',
+      '继续沿急流核心点击延伸，完成后可一键「反向流向」并填风速',
+    ],
+    postDrawTip: '急流轴已生成：可一键「反向流向」，或在右侧填写风速数值与等压面高度层。',
     isMeteorological: true,
     meteoType: 'JetAxis',
     defaultColor: DEFAULT_METEOROLOGICAL_THEME.JetAxis.color,
-    guideHint: '依次单击至少 2 个控制点绘制急流轴，双击完成；可一键反向流向并编辑风速/高度层标签。',
+    guideHint: '依次单击至少 2 个控制点绘制急流轴；可一键反向流向并编辑风速/高度层标签。',
   },
   {
     id: 'Streamline',
@@ -468,10 +593,17 @@ export const PLOT_TOOL_CATALOG: PlotToolDefinition[] = [
     minPoints: 2,
     maxPoints: null,
     supportsDrag: false,
+    finishRule: 'dblclick',
+    pointPrompts: [
+      '单击确定【气流流线起点】',
+      '单击确定【下游流向点】',
+      '继续点击描绘气流轨迹，完成后可一键「反向流向」',
+    ],
+    postDrawTip: '流线已生成：可一键「反向流向」或调整箭头排布间距。',
     isMeteorological: true,
     meteoType: 'Streamline',
     defaultColor: DEFAULT_METEOROLOGICAL_THEME.Streamline.color,
-    guideHint: '依次单击至少 2 个控制点绘制手绘流线，双击完成；支持一键反向流向、间距调整与自定义配色。',
+    guideHint: '依次单击至少 2 个控制点绘制手绘流线；支持一键反向流向、间距调整与自定义配色。',
   },
   {
     id: 'ThunderstormArea',
@@ -483,10 +615,60 @@ export const PLOT_TOOL_CATALOG: PlotToolDefinition[] = [
     minPoints: 3,
     maxPoints: null,
     supportsDrag: false,
+    finishRule: 'dblclick',
+    pointPrompts: [
+      '单击确定雷暴区【第 1 个轮廓点】',
+      '单击确定【第 2 个轮廓点】',
+      '单击【第 3 个及以上轮廓点】闭合雷暴区，完成后收尾',
+    ],
     isMeteorological: true,
     meteoType: 'ThunderstormArea',
     defaultColor: DEFAULT_METEOROLOGICAL_THEME.ThunderstormArea.color,
-    guideHint: '依次单击至少 3 个轮廓控制点围合平滑雷暴区，双击完成；可在右侧开关雷电装饰与强度标签。',
+    guideHint: '依次单击至少 3 个轮廓控制点围合平滑雷暴区；可在右侧开关雷电装饰与强度标签。',
+  },
+  {
+    id: 'PrecipitationArea',
+    drawType: 'PrecipitationArea',
+    label: '降水区',
+    shortDesc: '斜线纹理与雨雪降水落区',
+    category: 'meteorology',
+    categoryLabel: CATEGORY_LABELS.meteorology,
+    minPoints: 3,
+    maxPoints: null,
+    supportsDrag: false,
+    finishRule: 'dblclick',
+    pointPrompts: [
+      '单击确定降水区【第 1 个轮廓点】',
+      '单击确定【第 2 个轮廓点】',
+      '单击【第 3 个及以上轮廓点】闭合降水落区，完成后收尾',
+    ],
+    postDrawTip: '降水区已生成：可在右侧切换雨/雪/冻雨符号、斜线/网纹/点阵填充与扇贝云边。',
+    isMeteorological: true,
+    meteoType: 'PrecipitationArea',
+    defaultColor: DEFAULT_METEOROLOGICAL_THEME.PrecipitationArea.color,
+    guideHint: '依次单击至少 3 个轮廓控制点绘制平滑降水落区；支持斜线/网纹/点阵填充、扇贝云边与内置气象徽章。',
+  },
+  {
+    id: 'WeatherArea',
+    drawType: 'WeatherArea',
+    label: '天气区',
+    shortDesc: '大雾/沙尘/积冰/对流落区',
+    category: 'meteorology',
+    categoryLabel: CATEGORY_LABELS.meteorology,
+    minPoints: 3,
+    maxPoints: null,
+    supportsDrag: false,
+    finishRule: 'dblclick',
+    pointPrompts: [
+      '单击确定天气区【第 1 个轮廓点】',
+      '单击确定【第 2 个轮廓点】',
+      '单击【第 3 个及以上轮廓点】闭合天气落区，完成后收尾',
+    ],
+    postDrawTip: '天气区已生成：可在右侧自由切换大雾/沙尘/积冰/颠簸/对流类型、纹理角度与扇贝云边。',
+    isMeteorological: true,
+    meteoType: 'WeatherArea',
+    defaultColor: DEFAULT_METEOROLOGICAL_THEME.WeatherArea.color,
+    guideHint: '依次单击至少 3 个轮廓控制点绘制通用天气落区；支持切换降水/大雾/沙尘/积冰/颠簸/对流样式。',
   },
 
   // 点位标注 (4 built-in)
@@ -500,7 +682,9 @@ export const PLOT_TOOL_CATALOG: PlotToolDefinition[] = [
     minPoints: 1,
     maxPoints: 1,
     supportsDrag: false,
-    guideHint: '在地图任意位置单击左键，放置单个应急点位。',
+    finishRule: 'auto-1',
+    pointPrompts: ['单击地图任意位置放置应急点位（单击即成）'],
+    guideHint: '在地图任意位置单击放置单个应急点位。',
   },
   {
     id: 'TextArea',
@@ -512,7 +696,12 @@ export const PLOT_TOOL_CATALOG: PlotToolDefinition[] = [
     minPoints: 2,
     maxPoints: 2,
     supportsDrag: false,
-    guideHint: '依次单击对角两点（或按住 Shift 拖框）放置可编辑文本 Overlay（输入内容后失焦保存）。',
+    finishRule: 'auto-2',
+    pointPrompts: [
+      '单击确定【文本框起始角点】',
+      '单击【对角结束点】生成可编辑文本框（输入文字后失焦保存）',
+    ],
+    guideHint: '依次单击对角两点放置可编辑文本 Overlay（输入内容后失焦保存）。',
   },
   {
     id: 'Pennant',
@@ -524,6 +713,8 @@ export const PLOT_TOOL_CATALOG: PlotToolDefinition[] = [
     minPoints: 1,
     maxPoints: 1,
     supportsDrag: false,
+    finishRule: 'auto-1',
+    pointPrompts: ['单击地图任意位置放置部署导旗（单击即成）'],
     guideHint: '单击地图放置部署导旗，适合标注前沿哨位或临时观察点。',
   },
   {
@@ -536,6 +727,12 @@ export const PLOT_TOOL_CATALOG: PlotToolDefinition[] = [
     minPoints: 3,
     maxPoints: 3,
     supportsDrag: false,
+    finishRule: 'auto-3',
+    pointPrompts: [
+      '单击确定集结区【第 1 个边缘控制点】',
+      '单击确定集结区【第 2 个边缘控制点】（确定主跨度）',
+      '单击【第 3 个轮廓控制点】（自动平滑闭合完成）',
+    ],
     guideHint: '依次单击 3 个控制点定义避险集结区范围，第 3 点点击后自动闭合。',
   },
 
@@ -550,7 +747,13 @@ export const PLOT_TOOL_CATALOG: PlotToolDefinition[] = [
     minPoints: 2,
     maxPoints: null,
     supportsDrag: false,
-    guideHint: '连续单击添加折线路径点，右键撤回一点，双击左键或点击“完成绘制”收尾。',
+    finishRule: 'dblclick',
+    pointPrompts: [
+      '单击确定【路线起点】',
+      '单击确定【第 2 个路径点】',
+      '继续单击添加折线拐点，完成后收尾',
+    ],
+    guideHint: '连续单击添加折线路径点，完成后双击或点击“完成绘制”收尾。',
   },
   {
     id: 'Curve',
@@ -562,7 +765,13 @@ export const PLOT_TOOL_CATALOG: PlotToolDefinition[] = [
     minPoints: 2,
     maxPoints: null,
     supportsDrag: false,
-    guideHint: '依次单击 2 个及以上途径点生成平滑曲线，双击完成绘制。',
+    finishRule: 'dblclick',
+    pointPrompts: [
+      '单击确定【航迹起点】',
+      '单击确定【第 2 个途径点】',
+      '继续单击添加曲线途经点，完成后收尾',
+    ],
+    guideHint: '依次单击 2 个及以上途径点生成平滑 B 样条曲线。',
   },
   {
     id: 'Arc',
@@ -574,7 +783,13 @@ export const PLOT_TOOL_CATALOG: PlotToolDefinition[] = [
     minPoints: 3,
     maxPoints: 3,
     supportsDrag: false,
-    guideHint: '依次单击起点、圆弧过渡点与终点共 3 点，自动生成警戒弧线。',
+    finishRule: 'auto-3',
+    pointPrompts: [
+      '单击确定圆弧【第 1 端点（起点）】',
+      '单击确定圆弧【第 2 端点（终点）】',
+      '单击确定圆弧【弯曲弧顶经过点】（第 3 点自动完成）',
+    ],
+    guideHint: '先点圆弧起止两端点，再点第 3 点决定弧线弯曲方向与弧度，自动完成。',
   },
   {
     id: 'FreeHandLine',
@@ -586,7 +801,9 @@ export const PLOT_TOOL_CATALOG: PlotToolDefinition[] = [
     minPoints: 2,
     maxPoints: null,
     supportsDrag: true,
-    guideHint: '按住左键在地图上拖动连续手绘轨迹，松开左键后自动完成。',
+    finishRule: 'drag',
+    pointPrompts: ['按住地图并持续拖动描绘自由轨迹，松开即自动完成'],
+    guideHint: '按住左键或手指在地图上拖动连续手绘轨迹，松开后自动完成。',
   },
 
   // 区域阵面 (10 built-in)
@@ -600,7 +817,13 @@ export const PLOT_TOOL_CATALOG: PlotToolDefinition[] = [
     minPoints: 3,
     maxPoints: null,
     supportsDrag: false,
-    guideHint: '至少依次单击 3 个顶点围合封控区，右键回退上一点，双击完成闭合。',
+    finishRule: 'dblclick',
+    pointPrompts: [
+      '单击确定封控区【第 1 个顶点】',
+      '单击确定【第 2 个顶点】',
+      '单击【第 3 个及以上顶点】围合区域，完成后收尾',
+    ],
+    guideHint: '依次单击至少 3 个顶点围合封控区，完成后收尾闭合。',
   },
   {
     id: 'FreePolygon',
@@ -612,7 +835,9 @@ export const PLOT_TOOL_CATALOG: PlotToolDefinition[] = [
     minPoints: 3,
     maxPoints: null,
     supportsDrag: true,
-    guideHint: '按住左键在地图上沿边界拖动勾勒自由区域，松开左键后自动闭合。',
+    finishRule: 'drag',
+    pointPrompts: ['按住地图沿目标边界持续拖动勾勒，松开自动闭合完成'],
+    guideHint: '按住左键或手指沿边界拖动勾勒自由区域，松开后自动闭合。',
   },
   {
     id: 'RectAngle',
@@ -624,7 +849,12 @@ export const PLOT_TOOL_CATALOG: PlotToolDefinition[] = [
     minPoints: 2,
     maxPoints: 2,
     supportsDrag: true,
-    guideHint: '按住左键拖拽或分别单击对角两点，完成正交指令框绘制。',
+    finishRule: 'auto-2',
+    pointPrompts: [
+      '单击（或按住拖拽）确定矩形【第 1 个角点】',
+      '单击【对角顶点】（或松开拖拽）自动完成矩形',
+    ],
+    guideHint: '按住拖拽或分别单击对角两点，完成正交指令框绘制。',
   },
   {
     id: 'RectInclined1',
@@ -636,19 +866,31 @@ export const PLOT_TOOL_CATALOG: PlotToolDefinition[] = [
     minPoints: 3,
     maxPoints: 3,
     supportsDrag: false,
-    guideHint: '第 1–2 点确定走廊轴线方向，第 3 点确定斜向矩形宽度。',
+    finishRule: 'auto-3',
+    pointPrompts: [
+      '单击确定走廊【主边起点】',
+      '单击确定走廊【主边终点】（定轴向与长度）',
+      '单击拉出【垂直宽度位置】（第 3 点自动完成）',
+    ],
+    guideHint: '第 1–2 点确定走廊主边长度与方向，第 3 点拉出斜向矩形宽度后自动完成。',
   },
   {
     id: 'RectInclined2',
     drawType: PlotTypes.RECTINCLINED2,
     label: '斜向走廊 II',
-    shortDesc: '中心轴线与半宽定界',
+    shortDesc: '方向参考 + 对角定界',
     category: 'polygon',
     categoryLabel: CATEGORY_LABELS.polygon,
     minPoints: 3,
     maxPoints: 3,
     supportsDrag: false,
-    guideHint: '依次单击 3 点以对称方式定义斜向调度走廊范围。',
+    finishRule: 'auto-3',
+    pointPrompts: [
+      '单击确定斜向走廊【基准起始角点】',
+      '单击确定【斜边方向参考点】（定倾角）',
+      '单击确定【对角结束顶点】（定长宽，第 3 点自动完成）',
+    ],
+    guideHint: '第 1–2 点定倾角方向，第 3 点定对角边界位置后自动完成。',
   },
   {
     id: 'Circle',
@@ -660,6 +902,11 @@ export const PLOT_TOOL_CATALOG: PlotToolDefinition[] = [
     minPoints: 2,
     maxPoints: 2,
     supportsDrag: true,
+    finishRule: 'auto-2',
+    pointPrompts: [
+      '单击（或按住拖拽）确定【圆心位置】',
+      '单击【外缘半径点】（或松开拖拽）自动完成圆',
+    ],
     guideHint: '按住圆心拖拽半径松手完成，或分别单击圆心与半径点。',
   },
   {
@@ -672,6 +919,11 @@ export const PLOT_TOOL_CATALOG: PlotToolDefinition[] = [
     minPoints: 2,
     maxPoints: 2,
     supportsDrag: true,
+    finishRule: 'auto-2',
+    pointPrompts: [
+      '单击（或按住拖拽）确定椭圆【包络第 1 角点】',
+      '单击【对角包络点】（或松开拖拽）自动完成椭圆',
+    ],
     guideHint: '按住拖拽或依次单击椭圆包络对角两点完成绘制。',
   },
   {
@@ -684,7 +936,13 @@ export const PLOT_TOOL_CATALOG: PlotToolDefinition[] = [
     minPoints: 3,
     maxPoints: 3,
     supportsDrag: false,
-    guideHint: '第 1 点定雷达/观测站圆心，第 2 点定起始边，第 3 点定张角边界。',
+    finishRule: 'auto-3',
+    pointPrompts: [
+      '单击确定【扇形圆心】（雷达 / 观测站点）',
+      '单击确定【起始半径边方向与长度】',
+      '单击确定【终止张角边方向】（第 3 点自动完成）',
+    ],
+    guideHint: '第 1 点定雷达/观测站圆心，第 2 点定起始边，第 3 点定张角边界后自动完成。',
   },
   {
     id: 'Lune',
@@ -696,7 +954,13 @@ export const PLOT_TOOL_CATALOG: PlotToolDefinition[] = [
     minPoints: 3,
     maxPoints: 3,
     supportsDrag: false,
-    guideHint: '依次单击弓弦两端点与弧顶共 3 点，生成弓形缓冲区域。',
+    finishRule: 'auto-3',
+    pointPrompts: [
+      '单击确定【弓弦第 1 端点】',
+      '单击确定【弓弦第 2 端点】',
+      '单击确定【弓背弧顶控制点】（第 3 点自动完成）',
+    ],
+    guideHint: '依次单击弓弦两端点与弧顶共 3 点，第 3 点点击后自动生成弓形缓冲区域。',
   },
   {
     id: 'ClosedCurve',
@@ -708,7 +972,13 @@ export const PLOT_TOOL_CATALOG: PlotToolDefinition[] = [
     minPoints: 3,
     maxPoints: null,
     supportsDrag: false,
-    guideHint: '连续单击至少 3 个轮廓控制点，双击自动拟合光滑闭合曲线面。',
+    finishRule: 'dblclick',
+    pointPrompts: [
+      '单击确定闭合圈【第 1 个轮廓点】',
+      '单击确定【第 2 个轮廓点】',
+      '单击【第 3 个及以上轮廓点】拟合光滑闭合曲线，完成后收尾',
+    ],
+    guideHint: '连续单击至少 3 个轮廓控制点，完成后自动拟合光滑闭合曲线面。',
   },
 
   // 态势箭头 (8 built-in)
@@ -716,13 +986,19 @@ export const PLOT_TOOL_CATALOG: PlotToolDefinition[] = [
     id: 'AttackArrow',
     drawType: PlotTypes.ATTACK_ARROW,
     label: '主攻态势箭',
-    shortDesc: '燕尾多节主推箭头',
+    shortDesc: '多节曲面主推箭头',
     category: 'arrow',
     categoryLabel: CATEGORY_LABELS.arrow,
     minPoints: 3,
     maxPoints: null,
     supportsDrag: false,
-    guideHint: '前 2 点确定箭尾宽度，第 3 点起沿推进路径连续点击，双击完成主攻箭头。',
+    finishRule: 'dblclick',
+    pointPrompts: [
+      '单击确定【箭尾左端点】',
+      '单击确定【箭尾右端点】（两点间距决定箭尾宽度）',
+      '沿进攻方向依次点击【箭身主轴点】，完成后收尾',
+    ],
+    guideHint: '前 2 点确定箭尾左右宽度，第 3 点起沿推进路径连续点击，完成后收尾。',
   },
   {
     id: 'DoubleArrow',
@@ -734,6 +1010,13 @@ export const PLOT_TOOL_CATALOG: PlotToolDefinition[] = [
     minPoints: 4,
     maxPoints: 4,
     supportsDrag: false,
+    finishRule: 'auto-4',
+    pointPrompts: [
+      '单击确定【左箭尾基点】',
+      '单击确定【右箭尾基点】（决定双钳底部宽）',
+      '单击确定【左钳锋尖位置】',
+      '单击确定【右钳锋尖位置】（第 4 点自动完成）',
+    ],
     guideHint: '前 2 点定左/右箭尾基线，第 3–4 点分别定左钳与右钳锋尖，第 4 点自动完成。',
   },
   {
@@ -746,6 +1029,11 @@ export const PLOT_TOOL_CATALOG: PlotToolDefinition[] = [
     minPoints: 2,
     maxPoints: 2,
     supportsDrag: true,
+    finishRule: 'auto-2',
+    pointPrompts: [
+      '单击（或按住拖拽）确定【箭尾起点】',
+      '单击【箭尖目标点】（或松开拖拽）自动完成',
+    ],
     guideHint: '单击起点与目标终点共 2 点，即刻生成直进支援箭头。',
   },
   {
@@ -758,6 +1046,11 @@ export const PLOT_TOOL_CATALOG: PlotToolDefinition[] = [
     minPoints: 2,
     maxPoints: 2,
     supportsDrag: true,
+    finishRule: 'auto-2',
+    pointPrompts: [
+      '单击（或按住拖拽）确定【箭尾起点】',
+      '单击【箭尖方向终点】（或松开拖拽）自动完成',
+    ],
     guideHint: '依次单击箭尾与箭尖 2 点生成单向推进箭头。',
   },
   {
@@ -770,6 +1063,11 @@ export const PLOT_TOOL_CATALOG: PlotToolDefinition[] = [
     minPoints: 2,
     maxPoints: 2,
     supportsDrag: true,
+    finishRule: 'auto-2',
+    pointPrompts: [
+      '单击（或按住拖拽）确定【突击出发点】',
+      '单击【突击目标箭尖】（或松开拖拽）自动完成',
+    ],
     guideHint: '依次单击出发点与突击目标点共 2 点生成锐角突击方向箭。',
   },
   {
@@ -782,7 +1080,13 @@ export const PLOT_TOOL_CATALOG: PlotToolDefinition[] = [
     minPoints: 2,
     maxPoints: null,
     supportsDrag: false,
-    guideHint: '连续单击至少 2 个路径点设定分队行进轨迹，双击结束绘制。',
+    finishRule: 'dblclick',
+    pointPrompts: [
+      '单击确定【分队出发点（箭尾）】',
+      '单击确定【第 2 个行进路径点】',
+      '继续沿分队路线点击折点，完成后收尾',
+    ],
+    guideHint: '连续单击至少 2 个路径点设定分队行进轨迹，完成后收尾。',
   },
   {
     id: 'TailedAttackArrow',
@@ -794,7 +1098,13 @@ export const PLOT_TOOL_CATALOG: PlotToolDefinition[] = [
     minPoints: 3,
     maxPoints: null,
     supportsDrag: false,
-    guideHint: '前 2 点定箭尾宽度，第 3 点起沿推进路径点击，双击生成燕尾态势箭。',
+    finishRule: 'dblclick',
+    pointPrompts: [
+      '单击确定【燕尾左端点】',
+      '单击确定【燕尾右端点】（两点间距决定燕尾宽度）',
+      '沿纵深推进方向点击【主轴点】，完成后收尾',
+    ],
+    guideHint: '前 2 点定燕尾左右宽度，第 3 点起沿推进路径点击，完成后生成燕尾态势箭。',
   },
   {
     id: 'TailedSquadCombat',
@@ -806,7 +1116,13 @@ export const PLOT_TOOL_CATALOG: PlotToolDefinition[] = [
     minPoints: 2,
     maxPoints: null,
     supportsDrag: false,
-    guideHint: '依次单击至少 2 个控制点标定机动轴线，双击结束绘制。',
+    finishRule: 'dblclick',
+    pointPrompts: [
+      '单击确定【燕尾出发点】',
+      '单击确定【第 2 个机动路径点】',
+      '继续沿机动轴线点击，完成后收尾',
+    ],
+    guideHint: '依次单击至少 2 个控制点标定机动轴线，完成后收尾。',
   },
 
   // 指挥旗帜 (3 built-in)
@@ -820,7 +1136,12 @@ export const PLOT_TOOL_CATALOG: PlotToolDefinition[] = [
     minPoints: 2,
     maxPoints: 2,
     supportsDrag: true,
-    guideHint: '第 1 点定旗杆根部，第 2 点定旗面外缘完成矩形指挥旗。',
+    finishRule: 'auto-2',
+    pointPrompts: [
+      '单击（或按住拖拽）确定【旗杆底端位置】',
+      '单击【旗面外缘对角点】（或松开拖拽）自动完成',
+    ],
+    guideHint: '第 1 点定旗杆根部，第 2 点定旗面外缘完成矩形指挥旗；框选后支持自由旋转。',
   },
   {
     id: 'TriangleFlag',
@@ -832,7 +1153,12 @@ export const PLOT_TOOL_CATALOG: PlotToolDefinition[] = [
     minPoints: 2,
     maxPoints: 2,
     supportsDrag: true,
-    guideHint: '第 1 点定旗杆底部，第 2 点定旗尖位置完成三角前哨旗。',
+    finishRule: 'auto-2',
+    pointPrompts: [
+      '单击（或按住拖拽）确定【旗杆底端位置】',
+      '单击【三角旗尖外缘】（或松开拖拽）自动完成',
+    ],
+    guideHint: '第 1 点定旗杆底部，第 2 点定旗尖位置完成三角前哨旗；框选后支持自由旋转。',
   },
   {
     id: 'CurveFlag',
@@ -844,7 +1170,12 @@ export const PLOT_TOOL_CATALOG: PlotToolDefinition[] = [
     minPoints: 2,
     maxPoints: 2,
     supportsDrag: true,
-    guideHint: '第 1 点定旗杆基点，第 2 点确定波浪飘扬旗幅尺寸。',
+    finishRule: 'auto-2',
+    pointPrompts: [
+      '单击（或按住拖拽）确定【旗杆基点】',
+      '单击【波浪旗幅外缘】（或松开拖拽）自动完成',
+    ],
+    guideHint: '第 1 点定旗杆基点，第 2 点确定波浪飘扬旗幅尺寸；框选后支持自由旋转。',
   },
 
   // 扩展图形 & 复合几何 & 插件 (11 shapes)
@@ -858,6 +1189,11 @@ export const PLOT_TOOL_CATALOG: PlotToolDefinition[] = [
     minPoints: 2,
     maxPoints: 2,
     supportsDrag: true,
+    finishRule: 'auto-2',
+    pointPrompts: [
+      '单击（或拖拽）确定【正多边形中心】',
+      '单击【外接顶点】（定半径与旋转角，第 2 点自动完成）',
+    ],
     paramPreset: 'sides',
     guideHint: '在下方滑块设置边数（3–12），单击中心与外接顶点共 2 点生成正多边形。',
   },
@@ -871,6 +1207,11 @@ export const PLOT_TOOL_CATALOG: PlotToolDefinition[] = [
     minPoints: 2,
     maxPoints: 2,
     supportsDrag: true,
+    finishRule: 'auto-2',
+    pointPrompts: [
+      '单击（或拖拽）确定【同心环圆心】',
+      '单击【外环半径点】（按预设内外径比自动完成）',
+    ],
     paramPreset: 'annulus',
     guideHint: '调整内外径比例后，第 1 点定中心、第 2 点定外径生成中空圆环。',
   },
@@ -884,6 +1225,12 @@ export const PLOT_TOOL_CATALOG: PlotToolDefinition[] = [
     minPoints: 3,
     maxPoints: 3,
     supportsDrag: false,
+    finishRule: 'auto-3',
+    pointPrompts: [
+      '单击确定【扇环圆心】',
+      '单击确定【起始方向与外半径】',
+      '单击确定【终止张角边】（第 3 点自动完成）',
+    ],
     paramPreset: 'annulus',
     guideHint: '第 1 点定中心，第 2–3 点分别定起始方向与终止外弧边。',
   },
@@ -897,7 +1244,14 @@ export const PLOT_TOOL_CATALOG: PlotToolDefinition[] = [
     minPoints: 3,
     maxPoints: 4,
     supportsDrag: false,
-    guideHint: '依次单击 3–4 个控制点生成平滑贝塞尔曲线，第 3 点双击或第 4 点自动完成。',
+    finishRule: 'auto-4',
+    pointPrompts: [
+      '单击确定贝塞尔【起点】',
+      '单击确定【第 1 曲率控制点】',
+      '单击确定【第 2 控制点】（可提前收尾形成二次贝塞尔，或点第 4 点）',
+      '单击确定【曲线终点】（第 4 点自动完成三次贝塞尔）',
+    ],
+    guideHint: '依次单击 3–4 个控制点生成平滑贝塞尔曲线，第 3 点可收尾或第 4 点自动完成。',
   },
   {
     id: 'RoundedRectangle',
@@ -909,6 +1263,11 @@ export const PLOT_TOOL_CATALOG: PlotToolDefinition[] = [
     minPoints: 2,
     maxPoints: 2,
     supportsDrag: true,
+    finishRule: 'auto-2',
+    pointPrompts: [
+      '单击（或拖拽）确定圆角矩形【第 1 角点】',
+      '单击【对角顶点】（或松开拖拽）自动完成',
+    ],
     paramPreset: 'rounded',
     guideHint: '设置圆角比例后，依次选定对角两点生成圆角矩形作业区。',
   },
@@ -922,6 +1281,11 @@ export const PLOT_TOOL_CATALOG: PlotToolDefinition[] = [
     minPoints: 2,
     maxPoints: 2,
     supportsDrag: true,
+    finishRule: 'auto-2',
+    pointPrompts: [
+      '单击（或拖拽）确定【星形中心点】',
+      '单击【外角尖端位置】（第 2 点自动完成）',
+    ],
     paramPreset: 'star',
     guideHint: '调节星角数与内径比后，第 1 点定中心、第 2 点定外角顶点。',
   },
@@ -935,6 +1299,11 @@ export const PLOT_TOOL_CATALOG: PlotToolDefinition[] = [
     minPoints: 2,
     maxPoints: 2,
     supportsDrag: false,
+    finishRule: 'auto-2',
+    pointPrompts: [
+      '单击确定大圆航线【出发点】',
+      '单击确定【目的地终点】（第 2 点自动按球面最短大圆弧插值）',
+    ],
     guideHint: '单击起点与终点共 2 点，自动沿球面最短大圆弧插值。',
   },
   {
@@ -947,7 +1316,13 @@ export const PLOT_TOOL_CATALOG: PlotToolDefinition[] = [
     minPoints: 3,
     maxPoints: null,
     supportsDrag: false,
-    guideHint: '绘制基础多面后双击结束，选中它可反复点击“追加部件”或“多边形挖孔”。',
+    finishRule: 'dblclick',
+    pointPrompts: [
+      '单击确定首块区域【第 1 个顶点】',
+      '单击确定【第 2 个顶点】',
+      '继续围合首块区域后收尾（选中后可「追加部件」或「多边形挖孔」）',
+    ],
+    guideHint: '绘制基础多面后收尾，选中它可反复点击“追加部件”或“多边形挖孔”。',
   },
   {
     id: 'MultiLineString',
@@ -959,7 +1334,13 @@ export const PLOT_TOOL_CATALOG: PlotToolDefinition[] = [
     minPoints: 2,
     maxPoints: null,
     supportsDrag: false,
-    guideHint: '绘制首段折线后双击结束，选中后可用“追加部件”拼合多条支线。',
+    finishRule: 'dblclick',
+    pointPrompts: [
+      '单击确定首条支线【起点】',
+      '单击添加【第 2 个节点】',
+      '继续延伸首条支线后收尾（选中后可用「追加部件」拼接新支线）',
+    ],
+    guideHint: '绘制首段折线后收尾，选中后可用“追加部件”拼合多条支线。',
   },
   {
     id: 'GridDiamond',
@@ -971,6 +1352,11 @@ export const PLOT_TOOL_CATALOG: PlotToolDefinition[] = [
     minPoints: 2,
     maxPoints: 2,
     supportsDrag: false,
+    finishRule: 'auto-2',
+    pointPrompts: [
+      '单击确定【菱形中心】（自动量化吸附至 25 km 网格）',
+      '单击确定【菱形顶点半径】（第 2 点自动完成）',
+    ],
     guideHint: '已通过 registerBehavior("grid") 自动对齐网格：先选中心、再选一个菱形顶点。',
   },
   {
@@ -983,8 +1369,14 @@ export const PLOT_TOOL_CATALOG: PlotToolDefinition[] = [
     minPoints: 2,
     maxPoints: null,
     supportsDrag: false,
+    finishRule: 'dblclick',
+    pointPrompts: [
+      '单击确定【网格起点】（自动吸附 25 km 网格）',
+      '单击添加【第 2 个网格节点】',
+      '继续点击吸附网格节点，完成后收尾',
+    ],
     behaviors: ['grid'],
-    guideHint: '点位将自动量化吸附至 25 km 网格节点，连续点击后双击结束。',
+    guideHint: '点位将自动量化吸附至 25 km 网格节点，连续点击后收尾。',
   },
 ];
 
@@ -994,6 +1386,8 @@ export const ANNOTATION_CATALOG: AnnotationToolDefinition[] = [
     drawType: PlotTypes.POINT,
     label: '文字标注',
     defaultText: '前方临时调度点',
+    finishRule: 'auto-1',
+    pointPrompts: ['单击地图任意位置放置文字标注（单击即成）'],
     guideHint: '在地图单击放置文字矢量注记（支持导出进 PNG 画布）。',
   },
   {
@@ -1001,6 +1395,8 @@ export const ANNOTATION_CATALOG: AnnotationToolDefinition[] = [
     drawType: PlotTypes.POINT,
     label: '序号徽标',
     defaultText: '1',
+    finishRule: 'auto-1',
+    pointPrompts: ['单击地图放置圆形序号徽标（单击即成）'],
     guideHint: '单击地图放置带圆圈编号的序号注记，可修改编号文本。',
   },
   {
@@ -1008,53 +1404,130 @@ export const ANNOTATION_CATALOG: AnnotationToolDefinition[] = [
     drawType: PlotTypes.POLYLINE,
     label: '引线框注记',
     defaultText: '优先抢修段',
-    guideHint: '连续点击引线折点，最后一点将显示带边框文本卡片，双击完成。',
+    finishRule: 'dblclick',
+    pointPrompts: [
+      '单击确定【引线指向的目标位置】',
+      '单击确定【引线拐点 / 文本卡片锚点】',
+      '继续加点或收尾（最后一点自动生成带边框文本卡片）',
+    ],
+    guideHint: '连续点击引线折点，最后一点将显示带边框文本卡片。',
   },
   {
     kind: 'dimension',
     drawType: PlotTypes.POLYLINE,
     label: '尺寸标注线',
     defaultText: 'm',
-    guideHint: '点击起止两点或折线，动态计算并展示总长度尺寸标注，双击结束。',
+    finishRule: 'dblclick',
+    pointPrompts: [
+      '单击确定【尺寸测量起点】',
+      '单击确定【尺寸测量终点】实时计算总长度',
+      '继续点击测量折线总长，或直接收尾',
+    ],
+    guideHint: '点击起止两点或折线，动态计算并展示总长度尺寸标注。',
   },
 ];
 
 export const WALKTHROUGH_STEPS: WalkthroughStep[] = [
   {
     id: 'step-draw',
-    title: '1. 标绘战术图形',
-    summary: '激活“主攻态势箭”或任意扩展图形，按顶部提示条的点数要求完成绘制。',
-    actionLabel: '试试主攻态势箭',
-    actionType: 'tool',
+    stage: 1,
+    title: '1. 选图形并按步落点',
+    shortTitle: '选图形落点',
+    summary: '在左侧「符号库」按图标选择任意图形（如主攻态势箭），顶部提示条会实时播报下一落点的几何含义与结束方式。',
+    tip: '主攻态势箭先点左/右箭尾定宽，第 3 点起沿主轴点击，双击或点「完成绘制」收尾；圆形/旗帜等 2 点图形会自动完成。',
+    actionLabel: '试画主攻态势箭',
+    secondaryActionLabel: '试试冷锋标绘',
+    actionType: 'draw',
     toolId: 'AttackArrow',
   },
   {
     id: 'step-edit',
-    title: '2. 顶点微调与吸附',
-    summary: '单击地图已绘要素即可开启控制点手柄，支持磁吸、旋转、缩放与锁点保护。',
-    actionLabel: '启用框选控制',
-    actionType: 'select',
+    stage: 2,
+    title: '2. 单图形顶点精修',
+    shortTitle: '顶点精修',
+    summary: '单击地图上任意已绘要素即进入 PlotEdit 单要素编辑：拖顶点改形、点中点「+」插点、右键或双击顶点删除。',
+    tip: '右侧「控制点精确校准」还支持锁定首点防误拖、按极坐标调整首段长度/方位角，或直接编辑坐标数组。',
+    actionLabel: '选中要素进顶点编辑',
+    actionType: 'edit',
   },
   {
-    id: 'step-hole',
-    title: '3. 挖孔与多部件编排',
-    summary: '选中多边形后可“多边形挖孔”排除安全岛，或使用“追加部件”拼接多区。',
-    actionLabel: '选中面并挖孔',
-    actionType: 'hole',
+    id: 'step-style',
+    stage: 3,
+    title: '3. 样式定制与气象翻转',
+    shortTitle: '样式与气象',
+    summary: '在右侧「样式属性」调节描边/填充色、线宽与虚线；选中冷锋/暖锋/静止锋可一键「翻转符号侧」，急流/流线可「反向流向」。',
+    tip: '所有颜色控件均配有色块与十六进制/RGBA 文本输入，气象图形拥有独立气象参数卡片，修改后自动入撤销栈。',
+    actionLabel: '打开「样式属性」',
+    actionType: 'style',
   },
   {
-    id: 'step-boolean',
-    title: '4. 多边形布尔运算',
-    summary: '框选 2 个及以上面要素后，可执行合并、相交、差集、对称差与几何修复。',
-    actionLabel: '切换交叉框选',
-    actionType: 'topology',
+    id: 'step-transform-hole',
+    stage: 4,
+    title: '4. 框选旋转缩放与挖孔',
+    shortTitle: '变换与挖孔',
+    summary: '开启框选控件后拉框选中一个或多个要素，即可拖拽旋转/缩放手柄（含旗帜与矩形自由旋转）；选中面要素还可「多边形挖孔」。',
+    tip: '拖动中心 ⊕ 图标可自定义旋转支点；选中单个未锁定多边形时，直接点击「多边形挖孔」即可绘制内部安全岛。',
+    actionLabel: '开启框选变换',
+    secondaryActionLabel: '试试多边形挖孔',
+    actionType: 'transform-hole',
+  },
+  {
+    id: 'step-spatial',
+    stage: 5,
+    title: '5. 空间拆分、缓冲与布尔运算',
+    shortTitle: '空间运算',
+    summary: '切换到右侧「空间运算」标签，可直接对选中要素执行画线拆面、生成缓冲区、合并/求交/差集，并实时查看测地线指标。',
+    tip: '单选多边形可「画线拆面」或「生成缓冲区」；多选 2 个及以上面可一键执行「合并面」「求交集」「面差集」。',
+    actionLabel: '切到「空间运算」',
+    actionType: 'spatial',
   },
   {
     id: 'step-export',
-    title: '5. 场景留存与 PNG 出图',
-    summary: '支持全量 PlotScene / GeoJSON 导入导出（含样式与扩展参数）及高清 PNG 出图。',
-    actionLabel: '导出高清场景',
+    stage: 6,
+    title: '6. 场景持久化与高清 PNG 出图',
+    shortTitle: '导出与出图',
+    summary: '前往右侧「高级编辑 → 场景序列化与出图」，支持无损导入导出 PlotScene / GeoJSON / 气象 GeoJSON 及 2x 高清 PNG。',
+    tip: 'PlotScene 会完整保留控制点、样式、气象参数、特殊标记与矢量注记；PNG 出图自动合成所有矢量层与注记。',
+    actionLabel: '前往序列化与出图',
+    secondaryActionLabel: '立即导出 1x PNG',
     actionType: 'export',
+  },
+];
+
+export const CHEATSHEET_GROUPS: CheatsheetGroup[] = [
+  {
+    id: 'draw-modes',
+    title: '绘制结束方式',
+    items: [
+      { keys: ['单击'], label: '点位 / 标记 / 注记', note: '单击即成' },
+      { keys: ['2–4 点'], label: '圆 / 矩形 / 扇形 / 旗帜 / 双箭头', note: '落齐点数自动完成' },
+      { keys: ['双击', 'Enter'], label: '折线 / 多边形 / 主攻箭 / 气象线', note: '或点「完成绘制」' },
+      { keys: ['按住拖拽'], label: '手绘轨迹 / 自由圈域', note: '松开自动完成' },
+      { keys: ['右键', 'Backspace'], label: '回退上一个落点', note: '触屏点「回退一点」' },
+    ],
+  },
+  {
+    id: 'vertex-ops',
+    title: '顶点与变换操作',
+    items: [
+      { keys: ['单击图形'], label: '激活单图形控制点编辑', note: '自动开启拖拽手柄' },
+      { keys: ['拖顶点'], label: '调整控制点位置', note: '支持节点/边/中点磁吸' },
+      { keys: ['点 "+"'], label: '在边中点插入新顶点', note: '多点线/面适用' },
+      { keys: ['右键/双击顶点'], label: '删除当前控制点', note: '也可右键打开顶点菜单' },
+      { keys: ['框选'], label: '整体平移、旋转与缩放', note: '可拖动中心 ⊕ 改支点' },
+    ],
+  },
+  {
+    id: 'shortcuts',
+    title: '常用键盘快捷键',
+    items: [
+      { keys: ['Ctrl/⌘', 'Z'], label: '撤销上一步操作' },
+      { keys: ['Ctrl/⌘', 'Shift', 'Z'], label: '重做操作', note: '或 Ctrl/⌘+Y' },
+      { keys: ['Ctrl/⌘', 'C / V / D'], label: '复制 / 粘贴 / 复刻选中要素' },
+      { keys: ['↑ ↓ ← →'], label: '像素微移 1px', note: '按住 Shift 微移 10px' },
+      { keys: ['Delete'], label: '删除选中要素' },
+      { keys: ['Esc'], label: '取消绘制 / 退出框选 / 清空选择' },
+    ],
   },
 ];
 

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { Menu, MenuButton, MenuItem, MenuItems } from '@headlessui/vue';
 import {
+  ArrowLeft,
   BookOpen,
   BoxSelect,
   Check,
@@ -52,14 +53,35 @@ const themeLabel = () => {
   if (props.themePreference === 'dark') return '深色模式';
   return '跟随系统';
 };
+
+const FALLBACK_DOCS_URL = 'https://sakitam-fdd.github.io/ol-plot/';
+
+const resolveDocsHref = (): string => {
+  const configured =
+    typeof import.meta.env.PUBLIC_DOCS_URL === 'string'
+      ? import.meta.env.PUBLIC_DOCS_URL.trim()
+      : '';
+  if (configured) return configured;
+  if (typeof window !== 'undefined') {
+    const pathname = window.location.pathname || '';
+    if (/(?:^|\/)studio(?:\/|$)/.test(pathname)) {
+      return '../';
+    }
+    return FALLBACK_DOCS_URL;
+  }
+  return '../';
+};
+
+const docsHref = resolveDocsHref();
+const isExternalDocs = /^https?:\/\//i.test(docsHref);
 </script>
 
 <template>
   <header
-    class="relative z-30 flex h-14 shrink-0 items-center justify-between gap-2 border-b border-border bg-card/95 px-3 backdrop-blur md:px-4"
+    class="relative z-30 flex h-14 shrink-0 items-center justify-between gap-1.5 border-b border-border bg-card/95 px-2 backdrop-blur sm:gap-2 sm:px-3 md:px-4"
   >
     <!-- Brand + Mobile Left Drawer Toggle + Scenario Menu -->
-    <div class="flex min-w-0 flex-1 items-center gap-1.5 sm:gap-2">
+    <div class="flex min-w-0 flex-1 items-center gap-1 sm:gap-2">
       <button
         type="button"
         class="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md border border-input bg-background text-foreground transition-colors hover:bg-accent sm:h-9 sm:w-9 lg:hidden"
@@ -69,7 +91,7 @@ const themeLabel = () => {
         <PanelLeft class="h-4 w-4" aria-hidden="true" />
       </button>
 
-      <div class="hidden items-center gap-2 sm:flex">
+      <div class="hidden min-w-0 items-center gap-2 sm:flex">
         <span
           class="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-primary text-primary-foreground shadow-xs"
           aria-hidden="true"
@@ -92,7 +114,7 @@ const themeLabel = () => {
           class="inline-flex h-8 max-w-full items-center gap-1 rounded-md border border-input bg-background px-2 text-xs font-medium text-foreground shadow-2xs transition-colors hover:bg-accent sm:h-9 sm:gap-1.5 sm:px-2.5"
           aria-label="切换业务演练场景"
         >
-          <span class="max-w-[96px] truncate sm:max-w-[150px]">{{ activeScenario().name }}</span>
+          <span class="max-w-[66px] truncate sm:max-w-[150px]">{{ activeScenario().name }}</span>
           <ChevronDown class="h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
         </MenuButton>
 
@@ -146,7 +168,7 @@ const themeLabel = () => {
       <div role="group" aria-label="历史记录" class="flex items-center gap-1">
         <button
           type="button"
-          class="inline-flex h-8 w-8 items-center justify-center gap-1.5 rounded-md border border-input bg-background text-xs font-medium text-foreground transition-colors hover:bg-accent disabled:pointer-events-none disabled:opacity-45 sm:h-9 sm:w-auto sm:px-2.5"
+          class="inline-flex h-8 w-7 items-center justify-center gap-1.5 rounded-md border border-input bg-background text-xs font-medium text-foreground transition-colors hover:bg-accent disabled:pointer-events-none disabled:opacity-45 sm:h-9 sm:w-auto sm:px-2.5"
           :disabled="!canUndo"
           title="撤销 (Ctrl/Cmd + Z)"
           aria-label="撤销"
@@ -157,7 +179,7 @@ const themeLabel = () => {
         </button>
         <button
           type="button"
-          class="inline-flex h-8 w-8 items-center justify-center gap-1.5 rounded-md border border-input bg-background text-xs font-medium text-foreground transition-colors hover:bg-accent disabled:pointer-events-none disabled:opacity-45 sm:h-9 sm:w-auto sm:px-2.5"
+          class="inline-flex h-8 w-7 items-center justify-center gap-1.5 rounded-md border border-input bg-background text-xs font-medium text-foreground transition-colors hover:bg-accent disabled:pointer-events-none disabled:opacity-45 sm:h-9 sm:w-auto sm:px-2.5"
           :disabled="!canRedo"
           title="重做 (Ctrl/Cmd + Shift + Z)"
           aria-label="重做"
@@ -171,7 +193,7 @@ const themeLabel = () => {
       <div role="group" aria-label="选择与删除" class="flex items-center gap-1">
         <button
           type="button"
-          class="inline-flex h-8 w-8 items-center justify-center gap-1.5 rounded-md border text-xs font-medium transition-colors sm:h-9 sm:w-auto sm:px-2.5"
+          class="inline-flex h-8 w-7 items-center justify-center gap-1.5 rounded-md border text-xs font-medium transition-colors sm:h-9 sm:w-auto sm:px-2.5"
           :class="
             boxSelectActive
               ? 'border-primary bg-primary text-primary-foreground'
@@ -186,7 +208,7 @@ const themeLabel = () => {
         </button>
         <button
           type="button"
-          class="inline-flex h-8 w-8 items-center justify-center gap-1.5 rounded-md border border-input bg-background text-xs font-medium text-destructive transition-colors hover:bg-destructive/10 disabled:pointer-events-none disabled:opacity-45 sm:h-9 sm:w-auto sm:px-2.5"
+          class="inline-flex h-8 w-7 items-center justify-center gap-1.5 rounded-md border border-input bg-background text-xs font-medium text-destructive transition-colors hover:bg-destructive/10 disabled:pointer-events-none disabled:opacity-45 sm:h-9 sm:w-auto sm:px-2.5"
           :disabled="selectedCount === 0"
           title="删除选中要素 (Delete)"
           aria-label="删除选中要素"
@@ -211,23 +233,37 @@ const themeLabel = () => {
 
         <button
           type="button"
-          class="inline-flex h-8 w-8 items-center justify-center gap-1.5 rounded-md border text-xs font-medium transition-colors sm:h-9 sm:w-auto sm:px-2.5"
+          class="inline-flex h-8 items-center justify-center gap-1 rounded-md border px-1.5 text-xs font-medium whitespace-nowrap transition-colors sm:h-9 sm:gap-1.5 sm:px-2.5"
           :class="
             walkthroughOpen
-              ? 'border-primary bg-accent text-accent-foreground'
+              ? 'border-primary bg-primary/12 text-primary'
               : 'border-input bg-background text-foreground hover:bg-accent'
           "
           :aria-pressed="walkthroughOpen"
-          aria-label="展开操作引导步骤卡片"
+          title="打开 6 步交互式新手引导"
+          aria-label="新手引导"
           @click="emit('toggleWalkthrough')"
         >
-          <BookOpen class="h-3.5 w-3.5" aria-hidden="true" />
+          <BookOpen class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+          <span class="text-[11px] sm:hidden">引导</span>
           <span class="hidden sm:inline">新手引导</span>
         </button>
 
+        <a
+          :href="docsHref"
+          :target="isExternalDocs ? '_blank' : undefined"
+          :rel="isExternalDocs ? 'noopener noreferrer' : undefined"
+          class="inline-flex h-8 w-7 shrink-0 items-center justify-center gap-1 rounded-md border border-input bg-background text-xs font-medium whitespace-nowrap text-foreground transition-colors hover:bg-accent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring sm:h-9 sm:w-auto sm:gap-1.5 sm:px-2.5"
+          title="返回 OL Plot 文档站"
+          aria-label="返回 OL Plot 文档站"
+        >
+          <ArrowLeft class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+          <span class="hidden md:inline">文档站</span>
+        </a>
+
         <button
           type="button"
-          class="inline-flex h-8 w-8 items-center justify-center rounded-md border border-input bg-background text-foreground transition-colors hover:bg-accent sm:h-9 sm:w-9"
+          class="inline-flex h-8 w-7 items-center justify-center rounded-md border border-input bg-background text-foreground transition-colors hover:bg-accent sm:h-9 sm:w-9"
           :title="`外观主题：${themeLabel()}（点击切换）`"
           :aria-label="`切换外观主题，当前为${themeLabel()}`"
           @click="emit('cycleTheme')"
@@ -239,7 +275,7 @@ const themeLabel = () => {
 
         <button
           type="button"
-          class="inline-flex h-8 w-8 items-center justify-center rounded-md border border-input bg-background text-foreground transition-colors hover:bg-accent sm:h-9 sm:w-9 xl:hidden"
+          class="inline-flex h-8 w-7 items-center justify-center rounded-md border border-input bg-background text-foreground transition-colors hover:bg-accent sm:h-9 sm:w-9 xl:hidden"
           aria-label="打开属性与态势分析抽屉"
           @click="emit('openRightDrawer')"
         >

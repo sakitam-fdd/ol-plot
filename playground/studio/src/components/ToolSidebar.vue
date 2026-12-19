@@ -1,24 +1,27 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue';
-import { Switch, Tab, TabGroup, TabList, TabPanel, TabPanels } from '@headlessui/vue';
 import {
-  AlertTriangle,
+  Switch,
+  SwitchGroup,
+  SwitchLabel,
+  Tab,
+  TabGroup,
+  TabList,
+  TabPanel,
+  TabPanels,
+} from '@headlessui/vue';
+import {
   Crosshair,
-  Flag,
-  Heart,
   Layers,
   Lock,
-  MapPin,
   Scissors,
   Search,
   Sparkles,
   SquarePlus,
-  Star,
-  Target,
   Trash2,
   Unlock,
 } from 'lucide-vue-next';
-import { DEFAULT_METEOROLOGICAL_THEME } from 'ol-plot/meteorology';
+import ShapeIcon from './ShapeIcon.vue';
 import {
   ANNOTATION_CATALOG,
   CATEGORY_LABELS,
@@ -28,40 +31,47 @@ import {
 } from '../data/catalog';
 import type { StudioFeatureSummary } from '../composables/usePlotStudio';
 
-const props = defineProps<{
-  activeToolId: string | null;
-  activeAnnotationKind: AnnotationKind | null;
-  featuresList: StudioFeatureSummary[];
-  selectedIds: string[];
-  canModifyPolygonSelected: boolean;
-  canAppendPartSelected: boolean;
-  drawOptions: {
-    showVertices: boolean;
-    showAnchor: boolean;
-    vertexTools: boolean;
-    snapEnabled: boolean;
-    snapVertex: boolean;
-    snapEdge: boolean;
-    snapMidpoint: boolean;
-    editRenderer: 'canvas' | 'dom';
-  };
-  extParams: {
-    sides: number;
-    innerRadiusRatio: number;
-    cornerRadiusRatio: number;
-    starPoints: number;
-    annotationText: string;
-    annotationColor: string;
-  };
-  markerPreset: {
-    color: string;
-    label: string;
-    scale: number;
-    variant: 'star' | 'heart';
-  };
-}>();
+const props = withDefaults(
+  defineProps<{
+    selectedTabIndex?: number;
+    activeToolId: string | null;
+    activeAnnotationKind: AnnotationKind | null;
+    featuresList: StudioFeatureSummary[];
+    selectedIds: string[];
+    canModifyPolygonSelected: boolean;
+    canAppendPartSelected: boolean;
+    drawOptions: {
+      showVertices: boolean;
+      showAnchor: boolean;
+      vertexTools: boolean;
+      snapEnabled: boolean;
+      snapVertex: boolean;
+      snapEdge: boolean;
+      snapMidpoint: boolean;
+      editRenderer: 'canvas' | 'dom';
+    };
+    extParams: {
+      sides: number;
+      innerRadiusRatio: number;
+      cornerRadiusRatio: number;
+      starPoints: number;
+      annotationText: string;
+      annotationColor: string;
+    };
+    markerPreset: {
+      color: string;
+      label: string;
+      scale: number;
+      variant: 'star' | 'heart';
+    };
+  }>(),
+  {
+    selectedTabIndex: 0,
+  },
+);
 
 const emit = defineEmits<{
+  (e: 'update:selectedTabIndex', index: number): void;
   (e: 'activateTool', id: string): void;
   (e: 'activateAnnotation', kind: AnnotationKind): void;
   (e: 'startHole'): void;
@@ -118,29 +128,16 @@ const toggleItems: Array<{ key: 'showVertices' | 'vertexTools' | 'snapEnabled' |
   { key: 'snapEnabled', label: '节点吸附' },
   { key: 'showAnchor', label: '十字准星' },
 ];
-
-const stationarySwatchStyle = {
-  background: `linear-gradient(90deg, ${DEFAULT_METEOROLOGICAL_THEME.StationaryFront.color} 50%, ${DEFAULT_METEOROLOGICAL_THEME.StationaryFront.secondaryColor || DEFAULT_METEOROLOGICAL_THEME.ColdFront.color} 50%)`,
-};
-
-const thunderstormSwatchStyle = {
-  borderColor: DEFAULT_METEOROLOGICAL_THEME.ThunderstormArea.color,
-  backgroundColor: DEFAULT_METEOROLOGICAL_THEME.ThunderstormArea.fillColor,
-};
-
-function markerIcon(id: string) {
-  if (id === 'Marker') return MapPin;
-  if (id === 'Favorite') return Star;
-  if (id === 'FavoriteHeart') return Heart;
-  if (id === 'WarningMarker') return AlertTriangle;
-  if (id === 'TargetMarker') return Target;
-  return Flag;
-}
 </script>
 
 <template>
   <aside class="flex h-full flex-col bg-card text-card-foreground">
-    <TabGroup as="div" class="flex min-h-0 flex-1 flex-col">
+    <TabGroup
+      as="div"
+      :selected-index="selectedTabIndex"
+      class="flex min-h-0 flex-1 flex-col"
+      @change="emit('update:selectedTabIndex', $event)"
+    >
       <TabList class="grid shrink-0 grid-cols-3 gap-1 border-b border-border bg-muted/40 p-1.5">
         <Tab
           v-for="tabLabel in ['符号库', '扩展注记', '图层清单']"
@@ -205,7 +202,7 @@ function markerIcon(id: string) {
               v-for="tool in filteredBuiltInTools"
               :key="tool.id"
               type="button"
-              class="flex flex-col items-start rounded-lg border px-2.5 py-2 text-left transition-colors"
+              class="flex flex-col items-start rounded-lg border px-2 py-2 text-left transition-colors"
               :class="
                 activeToolId === tool.id
                   ? 'border-primary bg-primary/10 text-foreground ring-1 ring-primary/40'
@@ -215,55 +212,42 @@ function markerIcon(id: string) {
               @click="emit('activateTool', tool.id)"
             >
               <span class="flex w-full items-center gap-1.5 text-xs font-semibold leading-snug text-foreground">
-                <component
-                  :is="markerIcon(tool.id)"
-                  v-if="tool.markerKind"
-                  class="h-3.5 w-3.5 shrink-0"
-                  :style="{ color: tool.defaultColor }"
-                  aria-hidden="true"
-                />
                 <span
-                  v-else-if="tool.isMeteorological && tool.id === 'StationaryFront'"
-                  class="h-2.5 w-4 shrink-0 rounded-full border border-border/60"
-                  :style="stationarySwatchStyle"
-                  aria-hidden="true"
-                />
-                <span
-                  v-else-if="tool.isMeteorological && tool.id === 'ThunderstormArea'"
-                  class="h-3 w-3 shrink-0 rounded-xs border border-dashed"
-                  :style="thunderstormSwatchStyle"
-                  aria-hidden="true"
-                />
-                <span
-                  v-else-if="tool.isMeteorological && tool.defaultColor"
-                  class="h-2.5 w-2.5 shrink-0 rounded-full"
-                  :style="{ backgroundColor: tool.defaultColor }"
-                  aria-hidden="true"
-                />
-                <span class="truncate">{{ tool.label }}</span>
+                  class="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded bg-muted/60"
+                  :class="
+                    tool.defaultColor
+                      ? ''
+                      : activeToolId === tool.id
+                        ? 'bg-primary/15 text-primary'
+                        : 'text-foreground/85'
+                  "
+                >
+                  <ShapeIcon :type="tool.id" :color="tool.defaultColor" class="h-4 w-4 shrink-0" />
+                </span>
+                <span class="min-w-0 truncate">{{ tool.label }}</span>
               </span>
-              <span class="mt-0.5 line-clamp-1 text-[10px] text-muted-foreground">
+              <span class="mt-1 line-clamp-1 w-full text-[10px] text-muted-foreground">
                 {{ tool.shortDesc }}
               </span>
             </button>
           </div>
 
           <!-- Inline Special Marker Preset Strip -->
-          <div v-if="isSpecialActive" class="space-y-1.5 rounded-lg border border-border bg-muted/30 p-2.5 text-[11px]">
+          <div v-if="isSpecialActive" class="flex flex-col gap-2 rounded-lg border border-border bg-muted/30 p-2.5 text-xs">
             <div class="font-semibold text-foreground">特殊标记点默认预设</div>
-            <div class="grid grid-cols-[1fr_auto] gap-1.5">
+            <div class="flex items-center gap-2">
               <input
                 v-model="markerPreset.label"
                 type="text"
                 placeholder="标记点标注文字（可选）"
                 aria-label="特殊标记点标注文字"
-                class="h-7 rounded border border-input bg-background px-2 text-xs text-foreground"
+                class="h-8 min-w-0 flex-1 rounded-md border border-input bg-background px-2.5 text-xs text-foreground"
               />
               <input
                 v-model="markerPreset.color"
                 type="color"
                 aria-label="特殊标记点颜色"
-                class="h-7 w-9 cursor-pointer rounded border border-input bg-background p-0.5"
+                class="h-8 w-9 shrink-0 cursor-pointer rounded-md border border-input bg-background p-0.5"
               />
             </div>
           </div>
@@ -275,29 +259,31 @@ function markerIcon(id: string) {
             没有匹配的符号，试试清空搜索关键词或切换到“扩展注记”。
           </div>
 
-          <!-- Drawing / Snap Options (Headless UI Switches) -->
-          <div class="space-y-2.5 rounded-lg border border-border bg-muted/30 p-2.5">
+          <!-- Drawing / Snap Options (Headless UI SwitchGroups) -->
+          <div class="flex flex-col gap-2.5 rounded-lg border border-border bg-muted/30 p-2.5">
             <div class="text-[11px] font-semibold text-foreground">绘制与编辑辅助开关</div>
             <div class="grid grid-cols-2 gap-2">
-              <div
+              <SwitchGroup
                 v-for="item in toggleItems"
                 :key="item.key"
-                class="flex items-center justify-between gap-1.5 rounded-md bg-background px-2 py-1.5 text-[11px]"
+                as="div"
+                class="flex min-h-8 items-center justify-between gap-1.5 rounded-md bg-background px-2 py-1 text-[11px]"
               >
-                <span class="truncate text-foreground">{{ item.label }}</span>
+                <SwitchLabel class="flex-1 cursor-pointer truncate text-foreground select-none">
+                  {{ item.label }}
+                </SwitchLabel>
                 <Switch
                   v-model="drawOptions[item.key]"
                   class="relative inline-flex h-4 w-7 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors"
                   :class="drawOptions[item.key] ? 'bg-primary' : 'bg-input'"
                 >
-                  <span class="sr-only">{{ item.label }}</span>
                   <span
                     aria-hidden="true"
                     class="pointer-events-none inline-block h-3 w-3 transform rounded-full bg-white shadow-xs transition"
                     :class="drawOptions[item.key] ? 'translate-x-3' : 'translate-x-0'"
                   />
                 </Switch>
-              </div>
+              </SwitchGroup>
             </div>
             <div class="flex items-center justify-between gap-2 rounded-md bg-background px-2 py-1.5 text-[11px]">
               <span class="shrink-0 text-foreground">控制点渲染</span>
@@ -342,7 +328,7 @@ function markerIcon(id: string) {
                 v-for="tool in extensionTools"
                 :key="tool.id"
                 type="button"
-                class="flex flex-col items-start rounded-lg border px-2.5 py-2 text-left transition-colors"
+                class="flex flex-col items-start rounded-lg border px-2 py-2 text-left transition-colors"
                 :class="
                   activeToolId === tool.id
                     ? 'border-primary bg-primary/10 text-foreground ring-1 ring-primary/40'
@@ -351,8 +337,16 @@ function markerIcon(id: string) {
                 :aria-pressed="activeToolId === tool.id"
                 @click="emit('activateTool', tool.id)"
               >
-                <span class="text-xs font-semibold text-foreground">{{ tool.label }}</span>
-                <span class="mt-0.5 line-clamp-1 text-[10px] text-muted-foreground">
+                <span class="flex w-full items-center gap-1.5 text-xs font-semibold leading-snug text-foreground">
+                  <span
+                    class="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded bg-muted/60"
+                    :class="activeToolId === tool.id ? 'bg-primary/15 text-primary' : 'text-foreground/85'"
+                  >
+                    <ShapeIcon :type="tool.id" class="h-4 w-4 shrink-0" />
+                  </span>
+                  <span class="min-w-0 truncate">{{ tool.label }}</span>
+                </span>
+                <span class="mt-1 line-clamp-1 w-full text-[10px] text-muted-foreground">
                   {{ tool.shortDesc }}
                 </span>
               </button>
@@ -461,7 +455,7 @@ function markerIcon(id: string) {
                 v-for="ann in ANNOTATION_CATALOG"
                 :key="ann.kind"
                 type="button"
-                class="rounded-md border px-2.5 py-2 text-left text-xs font-medium transition-colors"
+                class="flex items-center gap-1.5 rounded-lg border px-2 py-2 text-left text-xs font-medium transition-colors"
                 :class="
                   activeAnnotationKind === ann.kind
                     ? 'border-primary bg-primary/10 text-foreground ring-1 ring-primary/40'
@@ -470,7 +464,13 @@ function markerIcon(id: string) {
                 :aria-pressed="activeAnnotationKind === ann.kind"
                 @click="emit('activateAnnotation', ann.kind)"
               >
-                {{ ann.label }}
+                <span
+                  class="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded bg-muted/60"
+                  :class="activeAnnotationKind === ann.kind ? 'bg-primary/15 text-primary' : 'text-foreground/85'"
+                >
+                  <ShapeIcon :type="ann.kind" :color="extParams.annotationColor" class="h-4 w-4 shrink-0" />
+                </span>
+                <span class="truncate">{{ ann.label }}</span>
               </button>
             </div>
           </section>
@@ -509,12 +509,16 @@ function markerIcon(id: string) {
                 class="min-w-0 flex-1 text-left"
                 @click="emit('selectFeature', feat.id, false)"
               >
-                <div class="flex items-center gap-1.5">
+                <div class="flex items-center gap-2">
                   <span
-                    class="h-2.5 w-2.5 shrink-0 rounded-full border border-border"
-                    :style="{ backgroundColor: feat.strokeColor }"
-                    aria-hidden="true"
-                  />
+                    class="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded bg-muted/60 text-foreground/85"
+                  >
+                    <ShapeIcon
+                      :type="feat.iconType"
+                      :color="feat.isTextBox ? undefined : feat.strokeColor"
+                      class="h-4 w-4 shrink-0"
+                    />
+                  </span>
                   <span class="truncate text-xs font-semibold text-foreground">
                     {{ feat.name || feat.label }}
                   </span>

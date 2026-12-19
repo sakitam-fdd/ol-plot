@@ -39,11 +39,16 @@ import {
   registerMeteorologicalShapes,
   reverseMeteorologicalDirection,
   updateMeteorologicalParams,
+  WEATHER_AREA_KIND_PRESETS,
+  type MeteorologicalFrontActivity,
   type MeteorologicalLevelType,
   type MeteorologicalLinePattern,
   type MeteorologicalParams,
   type MeteorologicalStatus,
   type MeteorologicalType,
+  type WeatherAreaBorderStyle,
+  type WeatherAreaKind,
+  type WeatherAreaPatternKind,
 } from 'ol-plot/meteorology';
 import { editing } from 'ol-plot/workflow';
 import {
@@ -74,14 +79,100 @@ import {
   METEOROLOGICAL_UI_CAPABILITIES,
   PLOT_TOOL_CATALOG,
   SCENARIO_PRESETS,
+  WALKTHROUGH_STEPS,
   type AnnotationKind,
+  type FinishRule,
   type PlotToolDefinition,
   type ScenarioPreset,
 } from '../data/catalog';
 
+const ONBOARDING_DISMISSED_KEY = 'ol-plot:studio-onboarding-dismissed';
+
+function readOnboardingDismissed(): boolean {
+  if (typeof window === 'undefined') return true;
+  try {
+    return window.localStorage.getItem(ONBOARDING_DISMISSED_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function writeOnboardingDismissed(dismissed: boolean) {
+  if (typeof window === 'undefined') return;
+  try {
+    if (dismissed) {
+      window.localStorage.setItem(ONBOARDING_DISMISSED_KEY, '1');
+    } else {
+      window.localStorage.removeItem(ONBOARDING_DISMISSED_KEY);
+    }
+  } catch {
+    // ignore storage failures in restricted contexts
+  }
+}
+
+function formatFinishRuleLabel(rule: FinishRule, supportsDrag: boolean, isTouch: boolean): string {
+  switch (rule) {
+    case 'auto-1':
+      return '单击即成';
+    case 'auto-2':
+      return supportsDrag ? '固定 2 点 / 拖拽即成' : '固定 2 点自动完成';
+    case 'auto-3':
+      return '固定 3 点自动完成';
+    case 'auto-4':
+      return '固定 4 点自动完成';
+    case 'drag':
+      return '按住拖拽松手完成';
+    case 'dblclick':
+    default:
+      return isTouch ? '点「完成绘制」收尾' : '双击或点完成收尾';
+  }
+}
+
+function buildDrawGestureHint(
+  rule: FinishRule,
+  supportsDrag: boolean,
+  confirmed: number,
+  minPoints: number,
+  isTouch: boolean,
+  finishLabel = '完成绘制',
+): string {
+  if (rule === 'drag') {
+    return isTouch
+      ? '按住屏幕持续拖动描绘，松手自动完成 · 点「取消」退出'
+      : '按住鼠标左键拖动描绘，松开自动完成 · Esc 取消';
+  }
+  if (rule === 'auto-1') {
+    return isTouch ? '轻点地图任意位置即可放置 · 点「取消」退出' : '左键单击落点即成 · Esc 取消';
+  }
+  if (rule === 'auto-2' || rule === 'auto-3' || rule === 'auto-4') {
+    if (isTouch) {
+      return confirmed > 0
+        ? '继续轻点下一控制点，落齐自动完成 · 点「回退一点」撤回 · 点「取消」退出'
+        : supportsDrag
+          ? '支持逐点轻点或按住拖拽，落齐点数后自动完成'
+          : '依次轻点地图控制点，落齐点数后自动完成';
+    }
+    return confirmed > 0
+      ? '继续左键落点，落齐自动完成 · 右键/Backspace 回退一点 · Esc 取消'
+      : supportsDrag
+        ? '支持左键逐点落点或按住拖拽，落齐点数自动完成 · Esc 取消'
+        : '依次左键落点，落齐点数自动完成 · 右键回退一点 · Esc 取消';
+  }
+  // dblclick multi-point shapes
+  if (confirmed >= minPoints) {
+    return isTouch
+      ? `已满足最少点数，可继续加点或点「${finishLabel}」收尾 · 点「回退一点」撤回`
+      : `已满足最少点数：双击左键、按 Enter 或点「${finishLabel}」收尾 · 右键回退 · Esc 取消`;
+  }
+  return isTouch
+    ? `依次轻点地图落点，落够后点「${finishLabel}」 · 点「回退一点」撤回`
+    : `左键连续落点 · 右键/Backspace 回退一点 · 落够后双击或点「${finishLabel}」 · Esc 取消`;
+}
+
 export interface StudioFeatureSummary {
   id: string;
   plotType: string;
+  iconType: string;
   label: string;
   name: string;
   group: string;
@@ -119,11 +210,18 @@ export interface GuideState {
   badge: string;
   tone: 'neutral' | 'info' | 'success' | 'warning';
   headline: string;
+  nextPointPrompt: string;
   detail: string;
+  finishRule: FinishRule | null;
+  finishRuleLabel: string;
+  postDrawTip: string;
+  activeIconType: string | null;
+  activeIconColor?: string;
   confirmedPoints: number;
   minPoints: number | null;
   maxPoints: number | null;
   supportsDrag: boolean;
+  isCoarsePointer: boolean;
   measureText: string;
 }
 
@@ -245,6 +343,35 @@ export function usePlotStudio(mapTarget: Ref<HTMLElement | null>) {
   const pendingSplitTargetId = ref<string | null>(null);
   const boxSelectActive = ref(false);
   const walkthroughOpen = ref(false);
+  const walkthroughStepIndex = ref(0);
+  const completedWalkthroughIds = ref<string[]>([]);
+  const welcomeDismissed = ref(readOnboardingDismissed());
+  const sidebarTabIndex = ref(0);
+  const inspectorTabIndex = ref(0);
+  const isCoarsePointer = ref(
+    typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+      ? window.matchMedia('(pointer: coarse)').matches
+      : false,
+  );
+
+  function markWalkthroughStepComplete(stepId: string) {
+    if (!completedWalkthroughIds.value.includes(stepId)) {
+      completedWalkthroughIds.value = [...completedWalkthroughIds.value, stepId];
+    }
+  }
+
+  function dismissWelcome() {
+    welcomeDismissed.value = true;
+    writeOnboardingDismissed(true);
+  }
+
+  function openWalkthrough(stepIndex?: number) {
+    if (typeof stepIndex === 'number' && stepIndex >= 0 && stepIndex < WALKTHROUGH_STEPS.length) {
+      walkthroughStepIndex.value = stepIndex;
+    }
+    walkthroughOpen.value = true;
+    dismissWelcome();
+  }
 
   const selectionMode = ref<'extent' | 'intersects' | 'contains'>('extent');
   const constraintsEnabled = ref(false);
@@ -318,6 +445,8 @@ export function usePlotStudio(mapTarget: Ref<HTMLElement | null>) {
     meteoSymbolSide: 'left' as 'left' | 'right',
     meteoFlowDirection: 'forward' as 'forward' | 'reverse',
     meteoPhase: 0 as 0 | 1,
+    meteoHollow: false,
+    meteoFrontActivity: 'normal' as MeteorologicalFrontActivity,
     meteoSymbolSpacingPx: 38,
     meteoLinePattern: '' as '' | MeteorologicalLinePattern,
     meteoColor: '#2878c8',
@@ -332,6 +461,12 @@ export function usePlotStudio(mapTarget: Ref<HTMLElement | null>) {
     meteoValidTime: '',
     meteoShowConvergenceCue: true,
     meteoShowDecorations: true,
+    meteoAreaKind: 'precipitation' as WeatherAreaKind,
+    meteoPatternKind: 'hatch' as WeatherAreaPatternKind,
+    meteoBorderStyle: 'solid' as WeatherAreaBorderStyle,
+    meteoPatternSpacingPx: 14,
+    meteoPatternAngleDeg: 45,
+    meteoSymbolId: '',
   });
 
   let uninstallExtensions: (() => void) | null = null;
@@ -390,81 +525,154 @@ export function usePlotStudio(mapTarget: Ref<HTMLElement | null>) {
   });
 
   const guideState = computed<GuideState>(() => {
+    const touch = isCoarsePointer.value;
+
     if (drawingSubMode.value === 'hole') {
+      const prompts = [
+        '单击确定孔洞【第 1 个顶点】（位于目标多边形内部）',
+        '单击确定孔洞【第 2 个顶点】',
+        '单击【第 3 个及以上顶点】围合内部安全岛，完成后收尾',
+      ];
+      const idx = Math.min(confirmedDrawPoints.value, prompts.length - 1);
       return {
         phase: 'hole',
         badge: '挖孔模式',
         tone: 'warning',
         headline: '在选中多边形内部绘制安全岛孔洞',
-        detail: '依次单击至少 3 个孔洞顶点，右键回退上一点，双击完成挖孔（Esc 取消）。',
+        nextPointPrompt: `第 ${confirmedDrawPoints.value + 1} 步：${prompts[idx]}`,
+        detail: buildDrawGestureHint('dblclick', false, confirmedDrawPoints.value, 3, touch, '完成绘制'),
+        finishRule: 'dblclick',
+        finishRuleLabel: formatFinishRuleLabel('dblclick', false, touch),
+        postDrawTip: '',
+        activeIconType: 'Polygon',
         confirmedPoints: confirmedDrawPoints.value,
         minPoints: 3,
         maxPoints: null,
         supportsDrag: false,
+        isCoarsePointer: touch,
         measureText: drawMeasureText.value,
       };
     }
 
     if (drawingSubMode.value === 'part') {
+      const prompts = [
+        '单击确定新部件【第 1 个顶点】',
+        '单击确定新部件【第 2 个顶点】',
+        '继续添加新部件控制点，完成后自动并入当前要素',
+      ];
+      const idx = Math.min(confirmedDrawPoints.value, prompts.length - 1);
       return {
         phase: 'part',
         badge: '追加部件',
         tone: 'warning',
         headline: '继续绘制新部件以合并到当前要素',
-        detail: '单击添加新几何部件控制点，双击结束后自动并入原有 Multi 几何。',
+        nextPointPrompt: `第 ${confirmedDrawPoints.value + 1} 步：${prompts[idx]}`,
+        detail: buildDrawGestureHint('dblclick', false, confirmedDrawPoints.value, 2, touch, '完成绘制'),
+        finishRule: 'dblclick',
+        finishRuleLabel: formatFinishRuleLabel('dblclick', false, touch),
+        postDrawTip: '',
+        activeIconType: 'MultiPolygon',
         confirmedPoints: confirmedDrawPoints.value,
         minPoints: 2,
         maxPoints: null,
         supportsDrag: false,
+        isCoarsePointer: touch,
         measureText: drawMeasureText.value,
       };
     }
 
     if (drawingSubMode.value === 'split-line' || drawingSubMode.value === 'split-polygon') {
+      const isLineSplit = drawingSubMode.value === 'split-line';
+      const prompts = isLineSplit
+        ? [
+            '单击确定切割线【起点】（位于目标线一侧）',
+            '单击穿过目标线的【第 2 个切割点】',
+            '继续延长切割线，或直接执行拆分',
+          ]
+        : [
+            '单击确定切割线【起点】（位于目标多边形外侧）',
+            '单击完全穿透多边形至另一侧的【切割点】',
+            '继续添加折点或直接执行拆分',
+          ];
+      const idx = Math.min(confirmedDrawPoints.value, prompts.length - 1);
       return {
         phase: drawingSubMode.value,
-        badge: drawingSubMode.value === 'split-line' ? '画线拆线' : '画线拆面',
+        badge: isLineSplit ? '画线拆线' : '画线拆面',
         tone: 'warning',
-        headline:
-          drawingSubMode.value === 'split-line'
-            ? '绘制一条穿过目标线的切割线'
-            : '绘制一条完整穿透多边形的切割线',
-        detail: '在地图连续点击至少 2 个点跨越目标图形，右键撤回，双击或点击“执行拆分”完成（Esc 取消）。',
+        headline: isLineSplit ? '绘制一条穿过目标线的切割线' : '绘制一条完整穿透多边形的切割线',
+        nextPointPrompt: `第 ${confirmedDrawPoints.value + 1} 步：${prompts[idx]}`,
+        detail: buildDrawGestureHint('dblclick', false, confirmedDrawPoints.value, 2, touch, '执行拆分'),
+        finishRule: 'dblclick',
+        finishRuleLabel: isTouchSplitLabel(touch),
+        postDrawTip: '',
+        activeIconType: 'Polyline',
         confirmedPoints: confirmedDrawPoints.value,
         minPoints: 2,
         maxPoints: null,
         supportsDrag: false,
+        isCoarsePointer: touch,
         measureText: drawMeasureText.value,
       };
     }
 
     if (activeAnnotationKind.value) {
       const ann = ANNOTATION_CATALOG.find((a) => a.kind === activeAnnotationKind.value);
+      const rule: FinishRule = ann?.finishRule ?? (ann?.drawType === PlotTypes.POINT ? 'auto-1' : 'dblclick');
+      const minPts = ann?.drawType === PlotTypes.POINT ? 1 : 2;
+      const prompts = ann?.pointPrompts?.length ? ann.pointPrompts : ['在地图上点击绘制矢量注记'];
+      const idx = Math.min(confirmedDrawPoints.value, prompts.length - 1);
       return {
         phase: 'drawing',
         badge: `注记 · ${ann?.label ?? activeAnnotationKind.value}`,
         tone: 'info',
         headline: `正在标绘「${ann?.label ?? ''}」矢量注记`,
-        detail: ann?.guideHint || '在地图上点击绘制矢量注记。',
+        nextPointPrompt: `第 ${confirmedDrawPoints.value + 1} 步：${prompts[idx]}`,
+        detail: buildDrawGestureHint(rule, false, confirmedDrawPoints.value, minPts, touch),
+        finishRule: rule,
+        finishRuleLabel: formatFinishRuleLabel(rule, false, touch),
+        postDrawTip: '',
+        activeIconType: activeAnnotationKind.value,
+        activeIconColor: extParams.annotationColor,
         confirmedPoints: confirmedDrawPoints.value,
-        minPoints: ann?.drawType === PlotTypes.POINT ? 1 : 2,
+        minPoints: minPts,
         maxPoints: ann?.drawType === PlotTypes.POINT ? 1 : null,
         supportsDrag: false,
+        isCoarsePointer: touch,
         measureText: drawMeasureText.value,
       };
     }
 
     if (activeTool.value) {
+      const tool = activeTool.value;
+      const prompts = tool.pointPrompts.length ? tool.pointPrompts : [tool.guideHint];
+      const idx = Math.min(confirmedDrawPoints.value, prompts.length - 1);
+      const stepPrompt =
+        tool.finishRule === 'drag'
+          ? `按住拖拽：${prompts[0]}`
+          : `第 ${confirmedDrawPoints.value + 1} 步：${prompts[idx]}`;
       return {
         phase: 'drawing',
-        badge: `标绘中 · ${activeTool.value.label}`,
+        badge: `标绘中 · ${tool.label}`,
         tone: 'info',
-        headline: `${activeTool.value.label}（${activeTool.value.shortDesc}）`,
-        detail: activeTool.value.guideHint,
+        headline: `${tool.label}（${tool.shortDesc}）`,
+        nextPointPrompt: stepPrompt,
+        detail: buildDrawGestureHint(
+          tool.finishRule,
+          tool.supportsDrag,
+          confirmedDrawPoints.value,
+          tool.minPoints,
+          touch,
+        ),
+        finishRule: tool.finishRule,
+        finishRuleLabel: formatFinishRuleLabel(tool.finishRule, tool.supportsDrag, touch),
+        postDrawTip: tool.postDrawTip ?? '',
+        activeIconType: tool.id,
+        activeIconColor: tool.defaultColor,
         confirmedPoints: confirmedDrawPoints.value,
-        minPoints: activeTool.value.minPoints,
-        maxPoints: activeTool.value.maxPoints,
-        supportsDrag: activeTool.value.supportsDrag,
+        minPoints: tool.minPoints,
+        maxPoints: tool.maxPoints,
+        supportsDrag: tool.supportsDrag,
+        isCoarsePointer: touch,
         measureText: drawMeasureText.value,
       };
     }
@@ -475,34 +683,51 @@ export function usePlotStudio(mapTarget: Ref<HTMLElement | null>) {
         badge: '框选变换',
         tone: 'warning',
         headline: '在地图拖拽拉框选择要素，支持旋转、缩放与布尔运算',
-        detail: `当前模式：${{ extent: '范围框选', intersects: '精确相交', contains: '完全包含' }[selectionMode.value]}。按 Esc 或点击“退出框选”结束。`,
+        nextPointPrompt: '拖框选中要素后，可拖动旋转/缩放手柄或拖动中心 ⊕ 自定义旋转支点',
+        detail: `当前策略：${{ extent: '范围框选', intersects: '精确相交', contains: '完全包含' }[selectionMode.value]}。${touch ? '点「退出框选」结束。' : '按 Esc 或点「退出框选」结束。'}`,
+        finishRule: null,
+        finishRuleLabel: '',
+        postDrawTip: '',
+        activeIconType: null,
         confirmedPoints: selectedIds.value.length,
         minPoints: null,
         maxPoints: null,
         supportsDrag: true,
+        isCoarsePointer: touch,
         measureText: selectedIds.value.length ? `已选中 ${selectedIds.value.length} 个要素` : '',
       };
     }
 
     if (selectedIds.value.length > 0) {
       const summary = primarySelectedSummary.value;
+      const vertexGestureCopy = touch
+        ? '拖动顶点改形 · 点中点「+」插点 · 双击顶点删除'
+        : '拖动顶点改形 · 点中点「+」插点 · 右键/双击顶点删除 · 方向键微移（Shift 10px）';
       const singleDetail = !summary
-        ? '可执行批量操作。'
+        ? '可执行批量对齐、分布、合并或布尔运算。'
         : summary.locked
           ? '当前要素已锁定保护，可在右侧解锁后编辑或删除。'
           : summary.isMeteorological
             ? summary.isFront
-              ? '可拖拽控制点微调平滑锋面，或在右侧气象属性区一键翻转符号侧与调整间距。'
+              ? `${vertexGestureCopy} · 若锋面朝向相反，可一键「翻转符号侧」。`
               : summary.isDirectional
-                ? '可拖拽控制点微调平滑轨迹，或在右侧一键反向流向与编辑风速/高度层标签。'
+                ? `${vertexGestureCopy} · 可一键「反向流向」并编辑风速/高度层标签。`
                 : summary.isPolygon
-                  ? '可拖拽顶点或“+”插点调整闭合雷暴区，在右侧开关内部雷电装饰与强度标签。'
-                  : '可拖拽顶点或“+”插点微调平滑天气线，在右侧编辑气象参数与标签。'
+                  ? `${vertexGestureCopy} · 可在右侧开关雷电装饰与强度等级。`
+                  : `${vertexGestureCopy} · 可在右侧编辑线型与气象标签。`
             : summary.isPoint
-              ? '可直接在地图拖拽移动位置，或在右侧修改标记外观、名称与分组。'
+              ? '可直接拖动点位移动位置，或在右侧修改标记外观、名称与分组。'
               : summary.isLine
-                ? '可拖拽顶点微调或“+”插点，右键顶点删除，或使用方向键微移（Shift 10x）。'
-                : '支持拖拽顶点、“+”插点、方向键微移（Shift 10x），或执行“挖孔 / 追加部件 / 拆分”。';
+                ? `${vertexGestureCopy} · 可前往「空间运算」拆分、合并或抽稀。`
+                : `${vertexGestureCopy} · 可执行「挖孔 / 追加部件 / 空间运算」。`;
+      const postTip =
+        summary && !summary.locked && summary.isMeteorological
+          ? summary.isFront
+            ? '锋面方向不对？点击右侧按钮可一键「翻转符号侧」。'
+            : summary.isDirectional
+              ? '流向相反？点击右侧按钮可一键「反向流向」。'
+              : ''
+          : '';
       return {
         phase: 'editing',
         badge: selectedIds.value.length === 1 ? '单要素编辑' : `多选 (${selectedIds.value.length})`,
@@ -512,17 +737,24 @@ export function usePlotStudio(mapTarget: Ref<HTMLElement | null>) {
             ? summary.locked
               ? `已选中「${summary.name || summary.label}」（已锁定）`
               : summary.isPoint
-                ? `已选中「${summary.name || summary.label}」· 拖拽可移动位置`
-                : `已选中「${summary.name || summary.label}」· 拖拽顶点可直接调整`
+                ? `已选中「${summary.name || summary.label}」· 拖拽移动位置`
+                : `已选中「${summary.name || summary.label}」· 顶点精修中`
             : `已同时选中 ${selectedIds.value.length} 个要素`,
+        nextPointPrompt: '',
         detail:
           selectedIds.value.length === 1
             ? singleDetail
-            : '可执行批量对齐、分布、方向键微移，或在“空间运算 / 高级编辑”中合并、拆分与计算。',
+            : '可执行批量对齐、分布、像素微移，或在右侧「空间运算」执行合并、交并差与测地计算。',
+        finishRule: null,
+        finishRuleLabel: '',
+        postDrawTip: postTip,
+        activeIconType: summary?.iconType ?? null,
+        activeIconColor: summary?.isTextBox ? undefined : summary?.strokeColor,
         confirmedPoints: summary?.pointCount ?? 0,
         minPoints: null,
         maxPoints: null,
         supportsDrag: false,
+        isCoarsePointer: touch,
         measureText: summary
           ? summary.isPolygon
             ? `面积 ${summary.areaKm2.toFixed(2)} km²`
@@ -538,14 +770,26 @@ export function usePlotStudio(mapTarget: Ref<HTMLElement | null>) {
       badge: '待命状态',
       tone: 'neutral',
       headline: '从左侧选择标绘符号，或直接在地图上单击已有态势要素编辑',
-      detail: '提示：按 Ctrl/Cmd+Z 撤销，Del 删除选中，Esc 取消绘制或清空选择。',
+      nextPointPrompt: '',
+      detail: touch
+        ? '轻点左侧符号即可开始绘制，轻点已有图形进入顶点编辑；点右侧「?」查看操作速查。'
+        : '提示：单击图形进入顶点编辑，Ctrl/⌘+Z 撤销，Del 删除，Esc 取消；点右侧「?」查看操作速查。',
+      finishRule: null,
+      finishRuleLabel: '',
+      postDrawTip: '',
+      activeIconType: null,
       confirmedPoints: 0,
       minPoints: null,
       maxPoints: null,
       supportsDrag: false,
+      isCoarsePointer: touch,
       measureText: '',
     };
   });
+
+  function isTouchSplitLabel(touch: boolean): string {
+    return touch ? '点「执行拆分」收尾' : '双击或点「执行拆分」';
+  }
 
   function syncHistoryAndSelection(forceDraft = true) {
     const plot = plotRef.value;
@@ -628,9 +872,16 @@ export function usePlotStudio(mapTarget: Ref<HTMLElement | null>) {
         meteoTheme?.fillColor || resolvedStyle?.getFill()?.getColor() || 'rgba(37, 99, 235, 0.24)',
       );
 
+      const iconType = annotation?.kind
+        ? annotation.kind
+        : plotType === 'Favorite' && shapeParams.variant === 'heart'
+          ? 'FavoriteHeart'
+          : plotType;
+
       return {
         id,
         plotType,
+        iconType,
         label: resolveToolLabel(plotType),
         name: String(feature.get('name') || ''),
         group: String(feature.get('group') || '默认图层'),
@@ -666,6 +917,7 @@ export function usePlotStudio(mapTarget: Ref<HTMLElement | null>) {
         return {
           id: String(ov.getId() ?? ''),
           plotType: PlotTypes.TEXTAREA,
+          iconType: PlotTypes.TEXTAREA,
           label: '态势文本框',
           name: val ? `文本：${val.slice(0, 14)}` : '空白文本框',
           group: '文本注记',
@@ -735,9 +987,17 @@ export function usePlotStudio(mapTarget: Ref<HTMLElement | null>) {
     if (isMeteorologicalType(pType)) {
       const mp = shapeParams as MeteorologicalParams;
       const theme = DEFAULT_METEOROLOGICAL_THEME[pType];
+      const kind: WeatherAreaKind =
+        mp.areaKind && Object.prototype.hasOwnProperty.call(WEATHER_AREA_KIND_PRESETS, mp.areaKind)
+          ? mp.areaKind
+          : 'precipitation';
+      const kindPreset = WEATHER_AREA_KIND_PRESETS[kind];
       inspectorDraft.meteoSymbolSide = mp.symbolSide === 'right' ? 'right' : 'left';
       inspectorDraft.meteoFlowDirection = mp.flowDirection === 'reverse' ? 'reverse' : 'forward';
       inspectorDraft.meteoPhase = mp.phase === 1 ? 1 : 0;
+      inspectorDraft.meteoHollow = mp.hollow === true;
+      inspectorDraft.meteoFrontActivity =
+        mp.frontActivity === 'frontogenesis' || mp.frontActivity === 'frontolysis' ? mp.frontActivity : 'normal';
       inspectorDraft.meteoSymbolSpacingPx =
         typeof mp.symbolSpacingPx === 'number' && Number.isFinite(mp.symbolSpacingPx)
           ? mp.symbolSpacingPx
@@ -758,6 +1018,18 @@ export function usePlotStudio(mapTarget: Ref<HTMLElement | null>) {
       inspectorDraft.meteoValidTime = typeof mp.validTime === 'string' ? mp.validTime : '';
       inspectorDraft.meteoShowConvergenceCue = mp.showConvergenceCue !== false;
       inspectorDraft.meteoShowDecorations = mp.showDecorations !== false;
+      inspectorDraft.meteoAreaKind = kind;
+      inspectorDraft.meteoPatternKind = mp.patternKind || theme.patternKind || kindPreset.patternKind;
+      inspectorDraft.meteoBorderStyle = mp.borderStyle || theme.borderStyle || kindPreset.borderStyle;
+      inspectorDraft.meteoPatternSpacingPx =
+        typeof mp.patternSpacingPx === 'number' && Number.isFinite(mp.patternSpacingPx)
+          ? mp.patternSpacingPx
+          : (theme.patternSpacingPx ?? kindPreset.patternSpacingPx);
+      inspectorDraft.meteoPatternAngleDeg =
+        typeof mp.patternAngleDeg === 'number' && Number.isFinite(mp.patternAngleDeg)
+          ? mp.patternAngleDeg
+          : (theme.patternAngleDeg ?? kindPreset.patternAngleDeg);
+      inspectorDraft.meteoSymbolId = typeof mp.symbolId === 'string' ? mp.symbolId : '';
     }
 
     const pts = typeof geom?.getPoints === 'function' ? geom.getPoints() : [];
@@ -890,6 +1162,7 @@ export function usePlotStudio(mapTarget: Ref<HTMLElement | null>) {
     plot.plotEdit.deactivate();
     editControlRef.value?.start();
     boxSelectActive.value = true;
+    markWalkthroughStepComplete('step-transform-hole');
     liveMessage.value = '已开启框选模式，在地图上拖框选取多个要素。';
   }
 
@@ -1023,6 +1296,7 @@ export function usePlotStudio(mapTarget: Ref<HTMLElement | null>) {
     activeAnnotationKind.value = null;
     drawingSubMode.value = 'hole';
     confirmedDrawPoints.value = 0;
+    markWalkthroughStepComplete('step-transform-hole');
     liveMessage.value = '进入挖孔模式：在选中多边形内部点击围合孔洞区域，双击完成。';
     return true;
   }
@@ -1285,6 +1559,7 @@ export function usePlotStudio(mapTarget: Ref<HTMLElement | null>) {
       plot.store.setStyle(f, buildAnnotationStyle(nextAnnotation));
     }
     syncFeatures();
+    markWalkthroughStepComplete('step-style');
     liveMessage.value = '属性与元数据已保存。';
   }
 
@@ -1336,6 +1611,7 @@ export function usePlotStudio(mapTarget: Ref<HTMLElement | null>) {
       150,
     );
     syncFeatures();
+    markWalkthroughStepComplete('step-style');
     liveMessage.value = '已应用要素样式。';
   }
 
@@ -1356,6 +1632,7 @@ export function usePlotStudio(mapTarget: Ref<HTMLElement | null>) {
     };
     const ok = plot.store.update(id, { params: nextParams });
     syncFeatures();
+    if (ok) markWalkthroughStepComplete('step-style');
     liveMessage.value = ok ? '已更新特殊标记外观与标注文本。' : '特殊标记外观未能更新（要素可能已锁定）。';
   }
 
@@ -1376,6 +1653,25 @@ export function usePlotStudio(mapTarget: Ref<HTMLElement | null>) {
       !(plotType === 'ShearLine' && inspectorDraft.meteoLinePattern === 'double-dashed') &&
       !(plotType === 'ConvergenceLine' && !inspectorDraft.meteoShowConvergenceCue);
 
+    if (caps.isFront) {
+      patch.hollow = inspectorDraft.meteoHollow ? true : undefined;
+      patch.frontActivity = inspectorDraft.meteoFrontActivity === 'normal' ? undefined : inspectorDraft.meteoFrontActivity;
+    }
+    if (caps.isWeatherArea) {
+      patch.areaKind = inspectorDraft.meteoAreaKind;
+      patch.patternKind = inspectorDraft.meteoPatternKind;
+      patch.borderStyle = inspectorDraft.meteoBorderStyle;
+      const pSpacing = Number(inspectorDraft.meteoPatternSpacingPx);
+      if (Number.isFinite(pSpacing) && pSpacing > 0) {
+        patch.patternSpacingPx = Math.max(6, Math.min(48, Math.round(pSpacing)));
+      }
+      const pAngle = Number(inspectorDraft.meteoPatternAngleDeg);
+      if (Number.isFinite(pAngle)) {
+        patch.patternAngleDeg = Math.max(-90, Math.min(90, Math.round(pAngle)));
+      }
+      const symText = inspectorDraft.meteoSymbolId.trim();
+      patch.symbolId = symText ? symText : undefined;
+    }
     if (caps.hasPhase) {
       patch.phase = inspectorDraft.meteoPhase === 1 ? 1 : 0;
     }
@@ -1425,6 +1721,7 @@ export function usePlotStudio(mapTarget: Ref<HTMLElement | null>) {
 
     const ok = updateMeteorologicalParams(plot, id, patch);
     syncFeatures();
+    if (ok) markWalkthroughStepComplete('step-style');
     liveMessage.value = ok ? '已更新气象标绘参数并实时重绘。' : '气象参数未能更新（要素可能已锁定）。';
   }
 
@@ -1437,6 +1734,7 @@ export function usePlotStudio(mapTarget: Ref<HTMLElement | null>) {
     const ok = flipMeteorologicalSide(plot, id);
     syncFeatures();
     if (ok) {
+      markWalkthroughStepComplete('step-style');
       const nextSide = inspectorDraft.meteoSymbolSide === 'right' ? '右侧' : '左侧';
       const plotType = String(f.get('plotType') || '');
       liveMessage.value =
@@ -1457,6 +1755,7 @@ export function usePlotStudio(mapTarget: Ref<HTMLElement | null>) {
     const ok = reverseMeteorologicalDirection(plot, id);
     syncFeatures();
     if (ok) {
+      markWalkthroughStepComplete('step-style');
       const nextDir = inspectorDraft.meteoFlowDirection === 'reverse' ? '反向' : '正向';
       liveMessage.value = `流向箭头已切换为${nextDir}（控制点顺序保持不变，支持撤销）。`;
     } else {
@@ -1714,6 +2013,7 @@ export function usePlotStudio(mapTarget: Ref<HTMLElement | null>) {
       if (selected.length === 1 && !selected[0].get('locked')) {
         plot.plotEdit.activate(selected[0]);
       }
+      markWalkthroughStepComplete('step-spatial');
       liveMessage.value = formatMsg(result);
     } catch (error) {
       liveMessage.value = error instanceof Error ? error.message : '空间操作失败，请检查所选要素类型或锁定状态。';
@@ -1871,6 +2171,7 @@ export function usePlotStudio(mapTarget: Ref<HTMLElement | null>) {
         editControlRef.value?.clear();
         boxSelectActive.value = false;
         syncFeatures();
+        markWalkthroughStepComplete('step-spatial');
         liveMessage.value = `布尔运算完成，生成 ${count} 个新面部件。`;
       } else {
         liveMessage.value = '运算结果为空，已保留原有图形。';
@@ -1906,6 +2207,7 @@ export function usePlotStudio(mapTarget: Ref<HTMLElement | null>) {
           : `ol-plot-geojson-${Date.now()}.geojson`;
     a.click();
     URL.revokeObjectURL(url);
+    markWalkthroughStepComplete('step-export');
     liveMessage.value =
       kind === 'scene'
         ? '已导出 PlotScene 文件。'
@@ -1951,6 +2253,7 @@ export function usePlotStudio(mapTarget: Ref<HTMLElement | null>) {
     liveMessage.value = `正在渲染并导出 ${ratio}x 分辨率 PNG 态势图…`;
     try {
       const ready = await exportMap(map, ratio, lifecycle.signal);
+      markWalkthroughStepComplete('step-export');
       liveMessage.value = ready ? `已触发 ${ratio}x PNG 下载。` : '瓦片等待超时，已导出当前可用画布画面。';
     } catch (error) {
       liveMessage.value =
@@ -2043,35 +2346,100 @@ export function usePlotStudio(mapTarget: Ref<HTMLElement | null>) {
     }
   }
 
-  function runWalkthroughAction(stepIndex: number) {
-    const step = [
-      { type: 'tool' as const, toolId: 'AttackArrow' },
-      { type: 'select' as const },
-      { type: 'hole' as const },
-      { type: 'topology' as const },
-      { type: 'export' as const },
-    ][stepIndex];
-    if (!step) return;
-    if (step.type === 'tool' && step.toolId) {
-      activateTool(step.toolId);
-    } else if (step.type === 'select') {
-      startBoxSelect();
-    } else if (step.type === 'hole') {
-      const polygonItem = featuresList.value.find(
-        (item) => item.isPolygon && !item.locked && !item.isMeteorological,
-      );
-      if (polygonItem) {
-        selectFeatureById(polygonItem.id, false);
-        startDrawHole();
+  function runWalkthroughAction(
+    stepIndex: number,
+    variant: 'primary' | 'secondary' = 'primary',
+  ): { openRightPanel?: boolean; openLeftPanel?: boolean } {
+    const step = WALKTHROUGH_STEPS[stepIndex];
+    if (!step) return {};
+    walkthroughStepIndex.value = stepIndex;
+
+    if (step.actionType === 'draw') {
+      sidebarTabIndex.value = 0;
+      const targetTool = variant === 'secondary' ? 'ColdFront' : (step.toolId ?? 'AttackArrow');
+      activateTool(targetTool);
+      return {};
+    }
+
+    if (step.actionType === 'edit') {
+      const preferred =
+        featuresList.value.find((item) => !item.locked && !item.isTextBox && !item.isPoint) ??
+        featuresList.value.find((item) => !item.locked && !item.isTextBox);
+      if (preferred) {
+        selectFeatureById(preferred.id, false);
+        markWalkthroughStepComplete(step.id);
+        liveMessage.value = `已选中「${preferred.name || preferred.label}」进入单图形顶点编辑：可拖动顶点、点中点“+”插点，或右键/双击顶点删除。`;
       } else {
-        activateTool('Polygon');
+        liveMessage.value = '当前画布暂无可编辑要素，请先绘制一个图形或单击地图上的已有图形。';
       }
-    } else if (step.type === 'topology') {
+      return {};
+    }
+
+    if (step.actionType === 'style') {
+      inspectorTabIndex.value = 0;
+      if (!primarySelectedSummary.value) {
+        const preferred =
+          featuresList.value.find((item) => !item.locked && item.isMeteorological) ??
+          featuresList.value.find((item) => !item.locked && !item.isTextBox);
+        if (preferred) {
+          selectFeatureById(preferred.id, false);
+        }
+      }
+      liveMessage.value = '已切换到右侧「样式属性」：可修改颜色、线宽，气象锋面支持一键翻转符号侧。';
+      return { openRightPanel: true };
+    }
+
+    if (step.actionType === 'transform-hole') {
+      if (variant === 'secondary') {
+        const polygonItem =
+          (primarySelectedSummary.value &&
+          primarySelectedSummary.value.isPolygon &&
+          !primarySelectedSummary.value.locked &&
+          !primarySelectedSummary.value.isMeteorological
+            ? primarySelectedSummary.value
+            : null) ??
+          featuresList.value.find(
+            (item) => item.isPolygon && !item.locked && !item.isMeteorological,
+          );
+        if (polygonItem) {
+          selectFeatureById(polygonItem.id, false);
+          startDrawHole();
+        } else {
+          activateTool('Polygon');
+        }
+        return {};
+      }
       setSelectionMode('intersects');
       startBoxSelect();
-    } else if (step.type === 'export') {
-      runExportPng(1);
+      return {};
     }
+
+    if (step.actionType === 'spatial') {
+      inspectorTabIndex.value = 1;
+      if (selectedIds.value.length === 0) {
+        const polygonItem = featuresList.value.find(
+          (item) => item.isPolygon && !item.locked && !item.isMeteorological,
+        );
+        if (polygonItem) {
+          selectFeatureById(polygonItem.id, false);
+        }
+      }
+      markWalkthroughStepComplete(step.id);
+      liveMessage.value = '已切换到右侧「空间运算」：可直接体验画线拆面、生成缓冲区、布尔合并与测地指标计算。';
+      return { openRightPanel: true };
+    }
+
+    if (step.actionType === 'export') {
+      inspectorTabIndex.value = 2;
+      if (variant === 'secondary') {
+        void runExportPng(1);
+        return {};
+      }
+      liveMessage.value = '已切换到右侧「高级编辑」：在底部「场景序列化与出图」可导出 PlotScene / GeoJSON 或 2x PNG。';
+      return { openRightPanel: true };
+    }
+
+    return {};
   }
 
   watch(
@@ -2170,6 +2538,7 @@ export function usePlotStudio(mapTarget: Ref<HTMLElement | null>) {
                 : splitPolygonByLine(plot, target, cutterPts, { replace: spatialReplaceOriginals.value });
             if (pieces.length === 1 && !pieces[0].get('locked')) plot.plotEdit.activate(pieces[0]);
             syncFeatures();
+            markWalkthroughStepComplete('step-spatial');
             liveMessage.value = `已成功拆分为 ${pieces.length} 个独立要素。`;
           } catch (error) {
             syncFeatures();
@@ -2186,7 +2555,12 @@ export function usePlotStudio(mapTarget: Ref<HTMLElement | null>) {
         }
       }
       syncFeatures();
-      liveMessage.value = '绘制完成，要素已入库并支持单击微调。';
+      markWalkthroughStepComplete('step-draw');
+      const finishedType =
+        event?.feature instanceof Feature ? String(event.feature.get('plotType') || '') : '';
+      const finishedTool = TOOL_BY_TYPE.get(finishedType);
+      liveMessage.value =
+        finishedTool?.postDrawTip || '绘制完成，要素已入库并自动进入单要素顶点微调。';
     };
     const onDrawCancel = () => {
       plot.plotDraw.options.isClear = false;
@@ -2207,6 +2581,9 @@ export function usePlotStudio(mapTarget: Ref<HTMLElement | null>) {
     // Edit activate/deactivate listeners
     const onEditActivate = () => {
       syncHistoryAndSelection(false);
+      if (plot.plotEdit.activePlot) {
+        markWalkthroughStepComplete('step-edit');
+      }
     };
     const onEditDeactivate = () => {
       syncHistoryAndSelection(false);
@@ -2354,6 +2731,20 @@ export function usePlotStudio(mapTarget: Ref<HTMLElement | null>) {
 
     window.addEventListener('keydown', handleKeyDown, { signal: lifecycle.signal });
 
+    const pointerQuery =
+      typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+        ? window.matchMedia('(pointer: coarse)')
+        : null;
+    if (pointerQuery) {
+      isCoarsePointer.value = pointerQuery.matches;
+      const onPointerMediaChange = (evt: MediaQueryListEvent) => {
+        isCoarsePointer.value = evt.matches;
+      };
+      if (typeof pointerQuery.addEventListener === 'function') {
+        pointerQuery.addEventListener('change', onPointerMediaChange, { signal: lifecycle.signal });
+      }
+    }
+
     cleanupListeners = [
       () => plot.store.un('change', onStoreChange),
       () => plot.store.un('selectionChange' as never, onSelectionChange),
@@ -2402,6 +2793,12 @@ export function usePlotStudio(mapTarget: Ref<HTMLElement | null>) {
     drawingSubMode,
     boxSelectActive,
     walkthroughOpen,
+    walkthroughStepIndex,
+    completedWalkthroughIds,
+    welcomeDismissed,
+    sidebarTabIndex,
+    inspectorTabIndex,
+    isCoarsePointer,
     selectionMode,
     constraintsEnabled,
     editControlMounted,
@@ -2485,6 +2882,9 @@ export function usePlotStudio(mapTarget: Ref<HTMLElement | null>) {
     runExportPng,
     runBenchmarkSuite,
     runWalkthroughAction,
+    openWalkthrough,
+    dismissWelcome,
+    markWalkthroughStepComplete,
   };
 }
 

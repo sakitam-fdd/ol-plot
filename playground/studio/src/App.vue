@@ -35,6 +35,24 @@ const handleSelectAnnotation = (kind: Parameters<typeof studio.activateAnnotatio
   studio.activateAnnotation(kind);
   leftDrawerOpen.value = false;
 };
+
+const handleToggleWalkthrough = () => {
+  if (studio.walkthroughOpen.value) {
+    studio.walkthroughOpen.value = false;
+  } else {
+    studio.openWalkthrough();
+  }
+};
+
+const handleRunWalkthrough = (index: number, variant: 'primary' | 'secondary' = 'primary') => {
+  const result = studio.runWalkthroughAction(index, variant);
+  if (result.openRightPanel && typeof window !== 'undefined' && window.innerWidth < 1280) {
+    rightDrawerOpen.value = true;
+  }
+  if (result.openLeftPanel && typeof window !== 'undefined' && window.innerWidth < 1024) {
+    leftDrawerOpen.value = true;
+  }
+};
 </script>
 
 <template>
@@ -57,7 +75,7 @@ const handleSelectAnnotation = (kind: Parameters<typeof studio.activateAnnotatio
       "
       @remove-selected="studio.runWorkflowCommand('remove')"
       @export-png="studio.runExportPng(1)"
-      @toggle-walkthrough="studio.walkthroughOpen.value = !studio.walkthroughOpen.value"
+      @toggle-walkthrough="handleToggleWalkthrough"
       @cycle-theme="cycleTheme()"
       @open-left-drawer="leftDrawerOpen = true"
       @open-right-drawer="rightDrawerOpen = true"
@@ -68,6 +86,7 @@ const handleSelectAnnotation = (kind: Parameters<typeof studio.activateAnnotatio
       <!-- Desktop Left Sidebar -->
       <div class="hidden h-full w-76 shrink-0 border-r border-border lg:block">
         <ToolSidebar
+          :selected-tab-index="studio.sidebarTabIndex.value"
           :active-tool-id="studio.activeToolId.value"
           :active-annotation-kind="studio.activeAnnotationKind.value"
           :features-list="studio.featuresList.value"
@@ -77,6 +96,7 @@ const handleSelectAnnotation = (kind: Parameters<typeof studio.activateAnnotatio
           :draw-options="studio.drawOptions"
           :ext-params="studio.extParams"
           :marker-preset="studio.markerPreset"
+          @update:selected-tab-index="studio.sidebarTabIndex.value = $event"
           @activate-tool="handleSelectTool"
           @activate-annotation="handleSelectAnnotation"
           @start-hole="studio.startDrawHole()"
@@ -99,15 +119,37 @@ const handleSelectAnnotation = (kind: Parameters<typeof studio.activateAnnotatio
         <OperationGuideBar
           :guide="studio.guideState.value"
           :walkthrough-open="studio.walkthroughOpen.value"
+          :walkthrough-step-index="studio.walkthroughStepIndex.value"
+          :completed-walkthrough-ids="studio.completedWalkthroughIds.value"
+          :welcome-dismissed="studio.welcomeDismissed.value"
           :can-hole="studio.canModifyPolygonSelected.value"
           :can-append-part="studio.canAppendPartSelected.value"
+          :can-flip-meteo="
+            Boolean(
+              studio.primarySelectedSummary.value &&
+                !studio.primarySelectedSummary.value.locked &&
+                studio.primarySelectedSummary.value.isFront,
+            )
+          "
+          :can-reverse-meteo="
+            Boolean(
+              studio.primarySelectedSummary.value &&
+                !studio.primarySelectedSummary.value.locked &&
+                studio.primarySelectedSummary.value.isDirectional,
+            )
+          "
           @finish-drawing="studio.finishDrawing()"
           @undo-point="studio.undoDrawingPoint()"
           @cancel-mode="studio.cancelActiveMode()"
           @start-hole="studio.startDrawHole()"
           @start-part="studio.startAppendPart()"
+          @flip-meteo-side="studio.flipSelectedFrontSide()"
+          @reverse-meteo-direction="studio.reverseSelectedFlowDirection()"
+          @open-walkthrough="studio.openWalkthrough($event)"
           @close-walkthrough="studio.walkthroughOpen.value = false"
-          @run-walkthrough="studio.runWalkthroughAction($event)"
+          @dismiss-welcome="studio.dismissWelcome()"
+          @select-walkthrough-step="studio.walkthroughStepIndex.value = $event"
+          @run-walkthrough="(idx, variant) => handleRunWalkthrough(idx, variant)"
         />
 
         <!-- Bottom-Left Live Status & Coordinates HUD (single polite live region) -->
@@ -142,6 +184,7 @@ const handleSelectAnnotation = (kind: Parameters<typeof studio.activateAnnotatio
       <!-- Desktop Right Inspector / Analytics Panel -->
       <div class="hidden h-full w-84 shrink-0 border-l border-border xl:block">
         <InspectorPanel
+          :selected-tab-index="studio.inspectorTabIndex.value"
           :primary-selected="studio.primarySelectedSummary.value"
           :selected-ids="studio.selectedIds.value"
           :selected-count="studio.selectedIds.value.length"
@@ -164,6 +207,7 @@ const handleSelectAnnotation = (kind: Parameters<typeof studio.activateAnnotatio
           :is-benchmarking="studio.isBenchmarking.value"
           :is-exporting="studio.isExporting.value"
           :resolved-theme="resolvedTheme"
+          @update:selected-tab-index="studio.inspectorTabIndex.value = $event"
           @save-meta="studio.applyInspectorMetadata()"
           @save-style="studio.applyInspectorStyle()"
           @save-marker="studio.applyInspectorMarker()"
@@ -245,6 +289,7 @@ const handleSelectAnnotation = (kind: Parameters<typeof studio.activateAnnotatio
               </div>
               <div class="min-h-0 flex-1">
                 <ToolSidebar
+                  :selected-tab-index="studio.sidebarTabIndex.value"
                   :active-tool-id="studio.activeToolId.value"
                   :active-annotation-kind="studio.activeAnnotationKind.value"
                   :features-list="studio.featuresList.value"
@@ -254,6 +299,7 @@ const handleSelectAnnotation = (kind: Parameters<typeof studio.activateAnnotatio
                   :draw-options="studio.drawOptions"
                   :ext-params="studio.extParams"
                   :marker-preset="studio.markerPreset"
+                  @update:selected-tab-index="studio.sidebarTabIndex.value = $event"
                   @activate-tool="handleSelectTool"
                   @activate-annotation="handleSelectAnnotation"
                   @start-hole="
@@ -321,6 +367,7 @@ const handleSelectAnnotation = (kind: Parameters<typeof studio.activateAnnotatio
               </div>
               <div class="min-h-0 flex-1">
                 <InspectorPanel
+                  :selected-tab-index="studio.inspectorTabIndex.value"
                   :primary-selected="studio.primarySelectedSummary.value"
                   :selected-ids="studio.selectedIds.value"
                   :selected-count="studio.selectedIds.value.length"
@@ -343,6 +390,7 @@ const handleSelectAnnotation = (kind: Parameters<typeof studio.activateAnnotatio
                   :is-benchmarking="studio.isBenchmarking.value"
                   :is-exporting="studio.isExporting.value"
                   :resolved-theme="resolvedTheme"
+                  @update:selected-tab-index="studio.inspectorTabIndex.value = $event"
                   @save-meta="studio.applyInspectorMetadata()"
                   @save-style="studio.applyInspectorStyle()"
                   @save-marker="studio.applyInspectorMarker()"
