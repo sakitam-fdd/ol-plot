@@ -1,6 +1,15 @@
 import { PlotTypes, type PlotScene } from 'ol-plot';
+import { DEFAULT_METEOROLOGICAL_THEME, type MeteorologicalType } from 'ol-plot/meteorology';
 
-export type ToolCategory = 'point' | 'special' | 'line' | 'polygon' | 'arrow' | 'flag' | 'extension';
+export type ToolCategory =
+  | 'point'
+  | 'special'
+  | 'meteorology'
+  | 'line'
+  | 'polygon'
+  | 'arrow'
+  | 'flag'
+  | 'extension';
 
 export type AnnotationKind = 'label' | 'number' | 'callout' | 'dimension';
 
@@ -18,6 +27,8 @@ export interface PlotToolDefinition {
   behaviors?: string[];
   paramPreset?: 'sides' | 'annulus' | 'rounded' | 'star';
   markerKind?: 'Marker' | 'Favorite' | 'WarningMarker' | 'TargetMarker' | 'FlagMarker';
+  isMeteorological?: boolean;
+  meteoType?: MeteorologicalType;
   defaultColor?: string;
   variant?: 'star' | 'heart';
 }
@@ -50,6 +61,7 @@ export interface ScenarioPreset {
 
 export const CATEGORY_LABELS: Record<ToolCategory | 'all', string> = {
   all: '全部符号',
+  meteorology: '气象标绘',
   special: '特殊标记',
   point: '点位标注',
   line: '线与轨迹',
@@ -146,6 +158,188 @@ export const PLOT_TOOL_CATALOG: PlotToolDefinition[] = [
     markerKind: 'FlagMarker',
     defaultColor: '#059669',
     guideHint: '单击放置旗标打卡点，用于巡检节点或到达里程碑标记。',
+  },
+
+  // 气象标绘 (12 meteorological shapes)
+  {
+    id: 'ColdFront',
+    drawType: 'ColdFront',
+    label: '冷锋',
+    shortDesc: '蓝线同侧实心三角冷锋',
+    category: 'meteorology',
+    categoryLabel: CATEGORY_LABELS.meteorology,
+    minPoints: 2,
+    maxPoints: null,
+    supportsDrag: false,
+    isMeteorological: true,
+    meteoType: 'ColdFront',
+    defaultColor: DEFAULT_METEOROLOGICAL_THEME.ColdFront.color,
+    guideHint: '依次单击至少 2 个控制点绘制平滑冷锋，右键回退，双击完成；选中后可一键翻转符号侧。',
+  },
+  {
+    id: 'WarmFront',
+    drawType: 'WarmFront',
+    label: '暖锋',
+    shortDesc: '红线同侧实心半圆暖锋',
+    category: 'meteorology',
+    categoryLabel: CATEGORY_LABELS.meteorology,
+    minPoints: 2,
+    maxPoints: null,
+    supportsDrag: false,
+    isMeteorological: true,
+    meteoType: 'WarmFront',
+    defaultColor: DEFAULT_METEOROLOGICAL_THEME.WarmFront.color,
+    guideHint: '依次单击至少 2 个控制点绘制平滑暖锋，右键回退，双击完成；选中后可一键翻转符号侧。',
+  },
+  {
+    id: 'StationaryFront',
+    drawType: 'StationaryFront',
+    label: '静止锋',
+    shortDesc: '红蓝分段异侧交替静止锋',
+    category: 'meteorology',
+    categoryLabel: CATEGORY_LABELS.meteorology,
+    minPoints: 2,
+    maxPoints: null,
+    supportsDrag: false,
+    isMeteorological: true,
+    meteoType: 'StationaryFront',
+    defaultColor: DEFAULT_METEOROLOGICAL_THEME.StationaryFront.color,
+    guideHint: '依次单击至少 2 个控制点绘制静止锋，双击完成；可一键翻转暖锋半圆侧或切换半圆/三角相位。',
+  },
+  {
+    id: 'OccludedFront',
+    drawType: 'OccludedFront',
+    label: '锢囚锋',
+    shortDesc: '紫线同侧交替半圆三角锋',
+    category: 'meteorology',
+    categoryLabel: CATEGORY_LABELS.meteorology,
+    minPoints: 2,
+    maxPoints: null,
+    supportsDrag: false,
+    isMeteorological: true,
+    meteoType: 'OccludedFront',
+    defaultColor: DEFAULT_METEOROLOGICAL_THEME.OccludedFront.color,
+    guideHint: '依次单击至少 2 个控制点绘制平滑锢囚锋，双击完成；可一键翻转符号侧或切换起手相位。',
+  },
+  {
+    id: 'RidgeAxis',
+    drawType: 'RidgeAxis',
+    label: '高压脊',
+    shortDesc: '平滑高压脊轴线与高度标',
+    category: 'meteorology',
+    categoryLabel: CATEGORY_LABELS.meteorology,
+    minPoints: 2,
+    maxPoints: null,
+    supportsDrag: false,
+    isMeteorological: true,
+    meteoType: 'RidgeAxis',
+    defaultColor: DEFAULT_METEOROLOGICAL_THEME.RidgeAxis.color,
+    guideHint: '依次单击至少 2 个控制点绘制高压脊平滑轴线，双击完成；选中后可配置高度层与标签。',
+  },
+  {
+    id: 'TroughAxis',
+    drawType: 'TroughAxis',
+    label: '低压槽',
+    shortDesc: '虚线平滑低压槽轴线',
+    category: 'meteorology',
+    categoryLabel: CATEGORY_LABELS.meteorology,
+    minPoints: 2,
+    maxPoints: null,
+    supportsDrag: false,
+    isMeteorological: true,
+    meteoType: 'TroughAxis',
+    defaultColor: DEFAULT_METEOROLOGICAL_THEME.TroughAxis.color,
+    guideHint: '依次单击至少 2 个控制点绘制低压槽平滑轴线，双击完成；选中后可配置高度层、线型与标签。',
+  },
+  {
+    id: 'ShearLine',
+    drawType: 'ShearLine',
+    label: '切变线',
+    shortDesc: '对称法向短标记切变轴线',
+    category: 'meteorology',
+    categoryLabel: CATEGORY_LABELS.meteorology,
+    minPoints: 2,
+    maxPoints: null,
+    supportsDrag: false,
+    isMeteorological: true,
+    meteoType: 'ShearLine',
+    defaultColor: DEFAULT_METEOROLOGICAL_THEME.ShearLine.color,
+    guideHint: '依次单击至少 2 个控制点绘制切变线，双击完成；可在右侧切换短标记/平行双虚线模式与间距。',
+  },
+  {
+    id: 'ConvergenceLine',
+    drawType: 'ConvergenceLine',
+    label: '辐合线',
+    shortDesc: '双侧贴线成对箭头辐合带',
+    category: 'meteorology',
+    categoryLabel: CATEGORY_LABELS.meteorology,
+    minPoints: 2,
+    maxPoints: null,
+    supportsDrag: false,
+    isMeteorological: true,
+    meteoType: 'ConvergenceLine',
+    defaultColor: DEFAULT_METEOROLOGICAL_THEME.ConvergenceLine.color,
+    guideHint: '依次单击至少 2 个控制点绘制辐合线，双击完成；可在右侧开关辅助辐合箭头与调整间距。',
+  },
+  {
+    id: 'SquallLine',
+    drawType: 'SquallLine',
+    label: '飑线',
+    shortDesc: '点划线线性强对流飑线',
+    category: 'meteorology',
+    categoryLabel: CATEGORY_LABELS.meteorology,
+    minPoints: 2,
+    maxPoints: null,
+    supportsDrag: false,
+    isMeteorological: true,
+    meteoType: 'SquallLine',
+    defaultColor: DEFAULT_METEOROLOGICAL_THEME.SquallLine.color,
+    guideHint: '依次单击至少 2 个控制点绘制强对流飑线，双击完成；选中后可配置时效、业务状态与线型。',
+  },
+  {
+    id: 'JetAxis',
+    drawType: 'JetAxis',
+    label: '急流轴',
+    shortDesc: '粗轴切向箭头与风速标签',
+    category: 'meteorology',
+    categoryLabel: CATEGORY_LABELS.meteorology,
+    minPoints: 2,
+    maxPoints: null,
+    supportsDrag: false,
+    isMeteorological: true,
+    meteoType: 'JetAxis',
+    defaultColor: DEFAULT_METEOROLOGICAL_THEME.JetAxis.color,
+    guideHint: '依次单击至少 2 个控制点绘制急流轴，双击完成；可一键反向流向并编辑风速/高度层标签。',
+  },
+  {
+    id: 'Streamline',
+    drawType: 'Streamline',
+    label: '流线',
+    shortDesc: '沿局部切线排布箭头流线',
+    category: 'meteorology',
+    categoryLabel: CATEGORY_LABELS.meteorology,
+    minPoints: 2,
+    maxPoints: null,
+    supportsDrag: false,
+    isMeteorological: true,
+    meteoType: 'Streamline',
+    defaultColor: DEFAULT_METEOROLOGICAL_THEME.Streamline.color,
+    guideHint: '依次单击至少 2 个控制点绘制手绘流线，双击完成；支持一键反向流向、间距调整与自定义配色。',
+  },
+  {
+    id: 'ThunderstormArea',
+    drawType: 'ThunderstormArea',
+    label: '雷暴区',
+    shortDesc: '平滑闭合面与内部雷电标',
+    category: 'meteorology',
+    categoryLabel: CATEGORY_LABELS.meteorology,
+    minPoints: 3,
+    maxPoints: null,
+    supportsDrag: false,
+    isMeteorological: true,
+    meteoType: 'ThunderstormArea',
+    defaultColor: DEFAULT_METEOROLOGICAL_THEME.ThunderstormArea.color,
+    guideHint: '依次单击至少 3 个轮廓控制点围合平滑雷暴区，双击完成；可在右侧开关雷电装饰与强度标签。',
   },
 
   // 点位标注 (4 built-in)

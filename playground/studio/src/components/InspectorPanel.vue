@@ -1,14 +1,16 @@
 <script setup lang="ts">
-import { ref } from 'vue';
+import { computed, ref, useId } from 'vue';
 import { Switch, Tab, TabGroup, TabList, TabPanel, TabPanels } from '@headlessui/vue';
 import {
   AlertTriangle,
+  ArrowLeftRight,
   ClipboardPaste,
   Copy,
   CopyPlus,
   Download,
   Lock,
   Move,
+  RotateCcw,
   Sliders,
   Trash2,
   Upload,
@@ -17,6 +19,12 @@ import AnalyticsPanel from './AnalyticsPanel.vue';
 import SpatialOpsPanel from './SpatialOpsPanel.vue';
 import type { BenchmarkMetric, StudioFeatureSummary } from '../composables/usePlotStudio';
 import type { Coordinate } from 'ol-plot';
+import {
+  DEFAULT_METEOROLOGICAL_THEME,
+  type MeteorologicalLevelType,
+  type MeteorologicalLinePattern,
+  type MeteorologicalStatus,
+} from 'ol-plot/meteorology';
 import type { Operation, SpatialMetricsReport } from 'ol-plot/topology';
 
 const props = defineProps<{
@@ -38,6 +46,23 @@ const props = defineProps<{
     markerLabel: string;
     markerScale: number;
     markerVariant: 'star' | 'heart';
+    meteoSymbolSide: 'left' | 'right';
+    meteoFlowDirection: 'forward' | 'reverse';
+    meteoPhase: 0 | 1;
+    meteoSymbolSpacingPx: number;
+    meteoLinePattern: '' | MeteorologicalLinePattern;
+    meteoColor: string;
+    meteoLabel: string;
+    meteoShowLabel: boolean;
+    meteoLevel: string;
+    meteoLevelType: '' | MeteorologicalLevelType;
+    meteoValue: string;
+    meteoUnit: string;
+    meteoIntensity: string;
+    meteoStatus: '' | MeteorologicalStatus;
+    meteoValidTime: string;
+    meteoShowConvergenceCue: boolean;
+    meteoShowDecorations: boolean;
   };
   spatialMetrics: SpatialMetricsReport;
   spatialReplaceOriginals: boolean;
@@ -62,6 +87,9 @@ const emit = defineEmits<{
   (e: 'saveMeta'): void;
   (e: 'saveStyle'): void;
   (e: 'saveMarker'): void;
+  (e: 'saveMeteorology'): void;
+  (e: 'flipMeteoSide'): void;
+  (e: 'reverseMeteoDirection'): void;
   (e: 'toggleLock', id: string): void;
   (e: 'toggleFirstVertexLock'): void;
   (e: 'applyPointsJson'): void;
@@ -106,13 +134,75 @@ const emit = defineEmits<{
   (e: 'update:spatialSplitRatio', val: number): void;
   (e: 'update:spatialInterpolateCount', val: number): void;
   (e: 'update:spatialSimplifyTolerance', val: number): void;
-  (e: 'exportJson', kind: 'scene' | 'geojson'): void;
+  (e: 'exportJson', kind: 'scene' | 'geojson' | 'meteo-geojson'): void;
   (e: 'importJson', raw: string): void;
   (e: 'exportPng', ratio: 1 | 2): void;
   (e: 'runBenchmarks'): void;
 }>();
 
 const fileInput = ref<HTMLInputElement | null>(null);
+const meteoColorInputId = useId();
+const meteoSpacingRangeId = useId();
+
+const meteoType = computed(() => props.primarySelected?.meteoType ?? null);
+const isMeteoFront = computed(() => Boolean(props.primarySelected?.isFront));
+const isMeteoDirectional = computed(() => Boolean(props.primarySelected?.isDirectional));
+const hasMeteoPhase = computed(
+  () => meteoType.value === 'StationaryFront' || meteoType.value === 'OccludedFront',
+);
+const hasMeteoSpacing = computed(
+  () =>
+    isMeteoFront.value ||
+    isMeteoDirectional.value ||
+    meteoType.value === 'ShearLine' ||
+    meteoType.value === 'ConvergenceLine',
+);
+const hasMeteoLinePattern = computed(
+  () =>
+    meteoType.value === 'RidgeAxis' ||
+    meteoType.value === 'TroughAxis' ||
+    meteoType.value === 'ShearLine' ||
+    meteoType.value === 'SquallLine',
+);
+const meteoDefaultColor = computed(() =>
+  meteoType.value ? DEFAULT_METEOROLOGICAL_THEME[meteoType.value].color : '#2878c8',
+);
+const isMeteoCustomColor = computed(
+  () => props.inspectorDraft.meteoColor.toLowerCase() !== meteoDefaultColor.value.toLowerCase(),
+);
+
+const meteoLinePatternOptions = computed<Array<{ value: '' | MeteorologicalLinePattern; label: string }>>(() => {
+  if (meteoType.value === 'ShearLine') {
+    return [
+      { value: '', label: '默认（对称法向短标记）' },
+      { value: 'double-dashed', label: '平行双虚线 (double-dashed)' },
+    ];
+  }
+  if (meteoType.value === 'SquallLine') {
+    return [
+      { value: '', label: '默认（短实线+点）' },
+      { value: 'dash-dot', label: '点划线 (dash-dot)' },
+      { value: 'dash-dot-dot', label: '双点划线 (dash-dot-dot)' },
+      { value: 'dashed', label: '虚线 (dashed)' },
+    ];
+  }
+  return [
+    { value: '', label: '主题默认' },
+    { value: 'solid', label: '实线 (solid)' },
+    { value: 'dashed', label: '虚线 (dashed)' },
+    { value: 'dash-dot', label: '点划线 (dash-dot)' },
+  ];
+});
+
+function setMeteoPhase(phase: 0 | 1) {
+  props.inspectorDraft.meteoPhase = phase;
+  emit('saveMeteorology');
+}
+
+function resetMeteoColor() {
+  props.inspectorDraft.meteoColor = meteoDefaultColor.value;
+  emit('saveMeteorology');
+}
 
 function handleFileChange(event: Event) {
   const input = event.target as HTMLInputElement;
@@ -314,6 +404,335 @@ const topologyOps: Array<{ op: Operation; label: string }> = [
                 @click="emit('saveMarker')"
               >
                 应用特殊标记外观
+              </button>
+            </section>
+
+            <!-- Dedicated Meteorological Inspector (never calls generic applyInspectorStyle) -->
+            <section
+              v-else-if="primarySelected.isMeteorological"
+              aria-label="气象标绘专属属性"
+              class="space-y-2.5 rounded-lg border border-border bg-background p-2.5"
+            >
+              <div class="flex items-center justify-between gap-2">
+                <h3 class="text-xs font-semibold text-foreground">气象标绘参数</h3>
+                <span
+                  class="rounded bg-muted px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground"
+                >
+                  {{ primarySelected.plotType }}
+                </span>
+              </div>
+
+              <!-- One-click Front Flip -->
+              <div v-if="isMeteoFront" class="space-y-1.5">
+                <button
+                  type="button"
+                  :disabled="primarySelected.locked"
+                  class="inline-flex h-8 w-full items-center justify-center gap-1.5 rounded-md border border-primary/40 bg-primary/10 px-2.5 text-xs font-medium text-foreground transition-colors hover:bg-primary/15 disabled:cursor-not-allowed disabled:opacity-45"
+                  @click="emit('flipMeteoSide')"
+                >
+                  <ArrowLeftRight class="h-3.5 w-3.5 shrink-0 text-primary" aria-hidden="true" />
+                  <span>翻转符号侧</span>
+                  <span class="text-[11px] font-normal text-muted-foreground">
+                    （{{
+                      meteoType === 'StationaryFront'
+                        ? inspectorDraft.meteoSymbolSide === 'right'
+                          ? '暖锋半圆在右'
+                          : '暖锋半圆在左'
+                        : inspectorDraft.meteoSymbolSide === 'right'
+                          ? '当前右侧'
+                          : '当前左侧'
+                    }}）
+                  </span>
+                </button>
+              </div>
+
+              <!-- One-click Flow Direction Reverse -->
+              <div v-if="isMeteoDirectional" class="space-y-1.5">
+                <button
+                  type="button"
+                  :disabled="primarySelected.locked"
+                  class="inline-flex h-8 w-full items-center justify-center gap-1.5 rounded-md border border-primary/40 bg-primary/10 px-2.5 text-xs font-medium text-foreground transition-colors hover:bg-primary/15 disabled:cursor-not-allowed disabled:opacity-45"
+                  @click="emit('reverseMeteoDirection')"
+                >
+                  <ArrowLeftRight class="h-3.5 w-3.5 shrink-0 text-primary" aria-hidden="true" />
+                  <span>反向流向</span>
+                  <span class="text-[11px] font-normal text-muted-foreground">
+                    （当前{{ inspectorDraft.meteoFlowDirection === 'reverse' ? '反向' : '正向' }}）
+                  </span>
+                </button>
+              </div>
+
+              <!-- Phase Toggle (StationaryFront / OccludedFront) -->
+              <div v-if="hasMeteoPhase" class="space-y-1 text-[11px]">
+                <span class="text-muted-foreground">起手符号相位</span>
+                <div
+                  class="grid grid-cols-2 gap-1.5"
+                  role="group"
+                  aria-label="起手符号相位"
+                >
+                  <button
+                    type="button"
+                    :disabled="primarySelected.locked"
+                    :aria-pressed="inspectorDraft.meteoPhase === 0"
+                    class="h-7 rounded border text-[11px] font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-45"
+                    :class="
+                      inspectorDraft.meteoPhase === 0
+                        ? 'border-primary bg-primary text-primary-foreground'
+                        : 'border-input bg-background text-foreground hover:bg-accent'
+                    "
+                    @click="setMeteoPhase(0)"
+                  >
+                    半圆优先
+                  </button>
+                  <button
+                    type="button"
+                    :disabled="primarySelected.locked"
+                    :aria-pressed="inspectorDraft.meteoPhase === 1"
+                    class="h-7 rounded border text-[11px] font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-45"
+                    :class="
+                      inspectorDraft.meteoPhase === 1
+                        ? 'border-primary bg-primary text-primary-foreground'
+                        : 'border-input bg-background text-foreground hover:bg-accent'
+                    "
+                    @click="setMeteoPhase(1)"
+                  >
+                    三角优先
+                  </button>
+                </div>
+              </div>
+
+              <!-- Color Override Picker with swatch + hex label + reset -->
+              <div class="space-y-1 text-[11px]">
+                <div class="flex items-center justify-between gap-2">
+                  <label :for="meteoColorInputId" class="text-muted-foreground">主色覆写</label>
+                  <button
+                    type="button"
+                    :disabled="primarySelected.locked || !isMeteoCustomColor"
+                    class="inline-flex items-center gap-1 rounded border border-input bg-background px-1.5 py-0.5 text-[10px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:cursor-not-allowed disabled:opacity-45"
+                    @click="resetMeteoColor"
+                  >
+                    <RotateCcw class="h-2.5 w-2.5" aria-hidden="true" />
+                    默认色
+                  </button>
+                </div>
+                <div class="flex items-center gap-2">
+                  <input
+                    :id="meteoColorInputId"
+                    v-model="inspectorDraft.meteoColor"
+                    type="color"
+                    :disabled="primarySelected.locked"
+                    class="h-8 w-11 shrink-0 cursor-pointer rounded border border-input bg-background p-0.5 disabled:cursor-not-allowed disabled:opacity-50"
+                  />
+                  <span
+                    class="min-w-0 flex-1 truncate rounded-md border border-input bg-muted/30 px-2 py-1.5 font-mono text-[11px] text-foreground"
+                  >
+                    {{ inspectorDraft.meteoColor }}
+                  </span>
+                </div>
+              </div>
+
+              <!-- Symbol Spacing Slider + Number Input -->
+              <div v-if="hasMeteoSpacing" class="space-y-1 text-[11px]">
+                <div class="flex items-center justify-between gap-2">
+                  <label :for="meteoSpacingRangeId" class="text-muted-foreground">
+                    符号间距 ({{ inspectorDraft.meteoSymbolSpacingPx }} px)
+                  </label>
+                  <input
+                    v-model.number="inspectorDraft.meteoSymbolSpacingPx"
+                    type="number"
+                    min="16"
+                    max="160"
+                    step="2"
+                    aria-label="符号间距像素数值"
+                    :disabled="primarySelected.locked"
+                    class="h-7 w-16 rounded border border-input bg-background px-1.5 text-right font-mono text-xs text-foreground disabled:cursor-not-allowed disabled:opacity-50"
+                  />
+                </div>
+                <input
+                  :id="meteoSpacingRangeId"
+                  v-model.number="inspectorDraft.meteoSymbolSpacingPx"
+                  type="range"
+                  min="16"
+                  max="160"
+                  step="2"
+                  :disabled="primarySelected.locked"
+                  class="w-full accent-primary disabled:cursor-not-allowed disabled:opacity-50"
+                />
+              </div>
+
+              <!-- Line Pattern (RidgeAxis / TroughAxis / ShearLine / SquallLine) -->
+              <label v-if="hasMeteoLinePattern" class="block space-y-1 text-[11px]">
+                <span class="text-muted-foreground">
+                  {{ meteoType === 'ShearLine' ? '切变线样式' : '线型样式' }}
+                </span>
+                <select
+                  v-model="inspectorDraft.meteoLinePattern"
+                  :disabled="primarySelected.locked"
+                  class="h-8 w-full rounded-md border border-input bg-background px-2 text-xs text-foreground disabled:cursor-not-allowed disabled:opacity-50"
+                  @change="emit('saveMeteorology')"
+                >
+                  <option
+                    v-for="opt in meteoLinePatternOptions"
+                    :key="opt.value"
+                    :value="opt.value"
+                  >
+                    {{ opt.label }}
+                  </option>
+                </select>
+              </label>
+
+              <!-- Native Boolean Checkboxes -->
+              <div class="space-y-1.5 rounded-md border border-border/70 bg-muted/20 p-2 text-[11px]">
+                <label
+                  v-if="meteoType === 'ConvergenceLine'"
+                  class="flex cursor-pointer items-center justify-between gap-2"
+                >
+                  <span class="text-foreground">显示双侧辐合箭头</span>
+                  <input
+                    v-model="inspectorDraft.meteoShowConvergenceCue"
+                    type="checkbox"
+                    :disabled="primarySelected.locked"
+                    class="h-4 w-4 shrink-0 rounded accent-primary disabled:cursor-not-allowed disabled:opacity-50"
+                    @change="emit('saveMeteorology')"
+                  />
+                </label>
+                <label
+                  v-if="meteoType === 'ThunderstormArea'"
+                  class="flex cursor-pointer items-center justify-between gap-2"
+                >
+                  <span class="text-foreground">显示内部雷电装饰</span>
+                  <input
+                    v-model="inspectorDraft.meteoShowDecorations"
+                    type="checkbox"
+                    :disabled="primarySelected.locked"
+                    class="h-4 w-4 shrink-0 rounded accent-primary disabled:cursor-not-allowed disabled:opacity-50"
+                    @change="emit('saveMeteorology')"
+                  />
+                </label>
+                <label class="flex cursor-pointer items-center justify-between gap-2">
+                  <span class="text-foreground">显示地图标签</span>
+                  <input
+                    v-model="inspectorDraft.meteoShowLabel"
+                    type="checkbox"
+                    :disabled="primarySelected.locked"
+                    class="h-4 w-4 shrink-0 rounded accent-primary disabled:cursor-not-allowed disabled:opacity-50"
+                    @change="emit('saveMeteorology')"
+                  />
+                </label>
+              </div>
+
+              <!-- Label Text Override -->
+              <label class="block space-y-1 text-[11px]">
+                <span class="text-muted-foreground">标签文本（留空自动拼装）</span>
+                <input
+                  v-model="inspectorDraft.meteoLabel"
+                  type="text"
+                  placeholder="如：主冷锋 / 500 hPa"
+                  :disabled="primarySelected.locked"
+                  class="h-8 w-full rounded-md border border-input bg-background px-2 text-xs text-foreground placeholder:text-muted-foreground disabled:cursor-not-allowed disabled:opacity-50"
+                />
+              </label>
+
+              <!-- Value & Unit (JetAxis) -->
+              <div v-if="meteoType === 'JetAxis'" class="grid grid-cols-2 gap-2 text-[11px]">
+                <label class="min-w-0 space-y-1">
+                  <span class="text-muted-foreground">风速数值</span>
+                  <input
+                    v-model="inspectorDraft.meteoValue"
+                    type="number"
+                    step="any"
+                    placeholder="如 70"
+                    :disabled="primarySelected.locked"
+                    class="h-8 w-full min-w-0 rounded-md border border-input bg-background px-2 text-xs text-foreground placeholder:text-muted-foreground disabled:cursor-not-allowed disabled:opacity-50"
+                  />
+                </label>
+                <label class="min-w-0 space-y-1">
+                  <span class="text-muted-foreground">单位</span>
+                  <input
+                    v-model="inspectorDraft.meteoUnit"
+                    type="text"
+                    placeholder="kt / m/s"
+                    :disabled="primarySelected.locked"
+                    class="h-8 w-full min-w-0 rounded-md border border-input bg-background px-2 text-xs text-foreground placeholder:text-muted-foreground disabled:cursor-not-allowed disabled:opacity-50"
+                  />
+                </label>
+              </div>
+
+              <!-- Intensity (ThunderstormArea) -->
+              <label v-if="meteoType === 'ThunderstormArea'" class="block space-y-1 text-[11px]">
+                <span class="text-muted-foreground">雷暴强度等级</span>
+                <input
+                  v-model="inspectorDraft.meteoIntensity"
+                  type="text"
+                  placeholder="如：强雷暴 / TS+"
+                  :disabled="primarySelected.locked"
+                  class="h-8 w-full rounded-md border border-input bg-background px-2 text-xs text-foreground placeholder:text-muted-foreground disabled:cursor-not-allowed disabled:opacity-50"
+                />
+              </label>
+
+              <!-- Level & LevelType -->
+              <div class="grid grid-cols-2 gap-2 text-[11px]">
+                <label class="min-w-0 space-y-1">
+                  <span class="text-muted-foreground">高度层</span>
+                  <input
+                    v-model="inspectorDraft.meteoLevel"
+                    type="number"
+                    step="any"
+                    placeholder="如 500"
+                    :disabled="primarySelected.locked"
+                    class="h-8 w-full min-w-0 rounded-md border border-input bg-background px-2 text-xs text-foreground placeholder:text-muted-foreground disabled:cursor-not-allowed disabled:opacity-50"
+                  />
+                </label>
+                <label class="min-w-0 space-y-1">
+                  <span class="text-muted-foreground">层次类型</span>
+                  <select
+                    v-model="inspectorDraft.meteoLevelType"
+                    :disabled="primarySelected.locked"
+                    class="h-8 w-full min-w-0 rounded-md border border-input bg-background px-1.5 text-xs text-foreground disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    <option value="">未指定</option>
+                    <option value="isobaric">等压面 (hPa)</option>
+                    <option value="surface">地面 (surface)</option>
+                    <option value="altitude">海拔 (m)</option>
+                  </select>
+                </label>
+              </div>
+
+              <!-- Status & ValidTime -->
+              <div class="grid grid-cols-2 gap-2 text-[11px]">
+                <label class="min-w-0 space-y-1">
+                  <span class="text-muted-foreground">业务状态</span>
+                  <select
+                    v-model="inspectorDraft.meteoStatus"
+                    :disabled="primarySelected.locked"
+                    class="h-8 w-full min-w-0 rounded-md border border-input bg-background px-1.5 text-xs text-foreground disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    <option value="">未指定</option>
+                    <option value="history">历史 (history)</option>
+                    <option value="live">实况 (live)</option>
+                    <option value="forecast">预报 (forecast)</option>
+                    <option value="amended">修订 (amended)</option>
+                  </select>
+                </label>
+                <label class="min-w-0 space-y-1">
+                  <span class="text-muted-foreground">有效时间</span>
+                  <input
+                    v-model="inspectorDraft.meteoValidTime"
+                    type="text"
+                    placeholder="如 12Z / 24h"
+                    :disabled="primarySelected.locked"
+                    class="h-8 w-full min-w-0 rounded-md border border-input bg-background px-2 text-xs text-foreground placeholder:text-muted-foreground disabled:cursor-not-allowed disabled:opacity-50"
+                  />
+                </label>
+              </div>
+
+              <button
+                type="button"
+                :disabled="primarySelected.locked"
+                class="inline-flex h-8 w-full items-center justify-center rounded-md bg-primary px-3 text-xs font-medium text-primary-foreground transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-45"
+                @click="emit('saveMeteorology')"
+              >
+                应用气象参数
               </button>
             </section>
 
@@ -737,6 +1156,14 @@ const topologyOps: Array<{ op: Operation; label: string }> = [
               >
                 <Download class="h-3.5 w-3.5" aria-hidden="true" />
                 导出 GeoJSON
+              </button>
+              <button
+                type="button"
+                class="col-span-2 inline-flex h-8 items-center justify-center gap-1 rounded border border-input font-medium hover:bg-accent"
+                @click="emit('exportJson', 'meteo-geojson')"
+              >
+                <Download class="h-3.5 w-3.5" aria-hidden="true" />
+                导出气象 GeoJSON (EPSG:4326)
               </button>
               <button
                 type="button"

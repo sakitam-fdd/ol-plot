@@ -75,6 +75,7 @@ const activeCategory = ref<ToolCategory | 'all'>('all');
 
 const coreCategories: Array<{ key: ToolCategory | 'all'; label: string }> = [
   { key: 'all', label: CATEGORY_LABELS.all },
+  { key: 'meteorology', label: CATEGORY_LABELS.meteorology },
   { key: 'special', label: CATEGORY_LABELS.special },
   { key: 'point', label: CATEGORY_LABELS.point },
   { key: 'line', label: CATEGORY_LABELS.line },
@@ -165,7 +166,7 @@ function markerIcon(id: string) {
             <input
               v-model="query"
               type="search"
-              placeholder="搜索内置符号与特殊标记…"
+              placeholder="搜索内置符号、气象标绘与特殊标记…"
               aria-label="搜索内置标绘符号"
               class="h-8 w-full rounded-md border border-input bg-background pr-2.5 pl-8 text-xs text-foreground placeholder:text-muted-foreground"
             />
@@ -209,6 +210,27 @@ function markerIcon(id: string) {
                   v-if="tool.markerKind"
                   class="h-3.5 w-3.5 shrink-0"
                   :style="{ color: tool.defaultColor }"
+                  aria-hidden="true"
+                />
+                <span
+                  v-else-if="tool.isMeteorological && tool.id === 'StationaryFront'"
+                  class="h-2.5 w-4 shrink-0 rounded-full border border-border/60"
+                  style="background: linear-gradient(90deg, #d84b45 50%, #2878c8 50%)"
+                  aria-hidden="true"
+                />
+                <span
+                  v-else-if="tool.isMeteorological && tool.id === 'ThunderstormArea'"
+                  class="h-3 w-3 shrink-0 rounded-xs border border-dashed"
+                  :style="{
+                    borderColor: tool.defaultColor,
+                    backgroundColor: 'rgba(239, 178, 168, 0.45)',
+                  }"
+                  aria-hidden="true"
+                />
+                <span
+                  v-else-if="tool.isMeteorological && tool.defaultColor"
+                  class="h-2.5 w-2.5 shrink-0 rounded-full"
+                  :style="{ backgroundColor: tool.defaultColor }"
                   aria-hidden="true"
                 />
                 <span class="truncate">{{ tool.label }}</span>
