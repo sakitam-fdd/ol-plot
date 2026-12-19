@@ -1,0 +1,625 @@
+import type { State as RenderState } from 'ol/render.js';
+import type { RenderFunction } from 'ol/style/Style.js';
+import type { Coordinate } from '../../src/types';
+import { resolveLineDash } from './theme';
+import type { MeteorologicalParams, MeteorologicalSymbolSide, MeteorologicalSymbolTheme } from './types';
+
+export type LineSymbolType =
+  | 'ColdFront'
+  | 'WarmFront'
+  | 'StationaryFront'
+  | 'OccludedFront'
+  | 'ShearLine'
+  | 'ConvergenceLine'
+  | 'JetAxis'
+  | 'Streamline';
+
+export interface LineRenderers {
+  renderer: RenderFunction;
+  hitDetectionRenderer: RenderFunction;
+}
+
+interface SampleFrame {
+  cx: number;
+  cy: number;
+  theta: number;
+  tx: number;
+  ty: number;
+  lx: number;
+  ly: number;
+  rx: number;
+  ry: number;
+}
+
+const MIN_SEG_EPSILON = 1e-6;
+const MIN_SPACING_WIDTH_FACTOR = 1.4;
+
+function sanitizePart(raw: unknown): Coordinate[] {
+  if (!Array.isArray(raw)) return [];
+  const pts: Coordinate[] = [];
+  for (let i = 0; i < raw.length; i += 1) {
+    const item = raw[i];
+    if (!Array.isArray(item) || item.length < 2) continue;
+    const x = Number(item[0]);
+    const y = Number(item[1]);
+    if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
+    if (pts.length > 0) {
+      const prev = pts[pts.length - 1];
+      if (Math.hypot(x - prev[0], y - prev[1]) <= MIN_SEG_EPSILON) continue;
+    }
+    pts.push([x, y]);
+  }
+  return pts.length >= 2 ? pts : [];
+}
+
+function unpackLineParts(pixelCoordinates: unknown, state: RenderState): Coordinate[][] {
+  if (!Array.isArray(pixelCoordinates) || pixelCoordinates.length === 0) return [];
+  const geomType = state.geometry && typeof state.geometry.getType === 'function' ? state.geometry.getType() : '';
+  const parts: Coordinate[][] = [];
+
+  if (geomType === 'MultiLineString') {
+    for (let i = 0; i < pixelCoordinates.length; i += 1) {
+      const part = sanitizePart(pixelCoordinates[i]);
+      if (part.length >= 2) parts.push(part);
+    }
+    return parts;
+  }
+
+  if (geomType === 'LineString') {
+    const part = sanitizePart(pixelCoordinates);
+    if (part.length >= 2) parts.push(part);
+    return parts;
+  }
+
+  // Defensive nesting fallback when geometry metadata is unavailable
+  const first = pixelCoordinates[0];
+  if (Array.isArray(first) && typeof first[0] === 'number') {
+    const part = sanitizePart(pixelCoordinates);
+    if (part.length >= 2) parts.push(part);
+  } else if (Array.isArray(first) && Array.isArray(first[0])) {
+    for (let i = 0; i < pixelCoordinates.length; i += 1) {
+      const part = sanitizePart(pixelCoordinates[i]);
+      if (part.length >= 2) parts.push(part);
+    }
+  }
+  return parts;
+}
+
+function buildCumulativeDistances(pts: readonly Coordinate[]): number[] {
+  const cum: number[] = [0];
+  let total = 0;
+  for (let i = 1; i < pts.length; i += 1) {
+    total += Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]);
+    cum.push(total);
+  }
+  return cum;
+}
+
+function findSegmentIndex(cumDist: readonly number[], distance: number): number {
+  let lo = 0;
+  let hi = cumDist.length - 2;
+  while (lo < hi) {
+    const mid = Math.floor((lo + hi + 1) / 2);
+    if (cumDist[mid] <= distance) {
+      lo = mid;
+    } else {
+      hi = mid - 1;
+    }
+  }
+  return lo;
+}
+
+function samplePointAtDistance(pts: readonly Coordinate[], cumDist: readonly number[], distance: number): Coordinate {
+  const total = cumDist[cumDist.length - 1];
+  if (distance <= 0) return [pts[0][0], pts[0][1]];
+  if (distance >= total) {
+    const last = pts[pts.length - 1];
+    return [last[0], last[1]];
+  }
+  const idx = findSegmentIndex(cumDist, distance);
+  const segStart = cumDist[idx];
+  const segLen = cumDist[idx + 1] - segStart;
+  if (segLen <= MIN_SEG_EPSILON) return [pts[idx][0], pts[idx][1]];
+  const ratio = (distance - segStart) / segLen;
+  const a = pts[idx];
+  const b = pts[idx + 1];
+  return [a[0] + (b[0] - a[0]) * ratio, a[1] + (b[1] - a[1]) * ratio];
+}
+
+function slicePolyline(
+  pts: readonly Coordinate[],
+  cumDist: readonly number[],
+  startS: number,
+  endS: number,
+): Coordinate[] {
+  const total = cumDist[cumDist.length - 1];
+  const clampedStart = Math.max(0, startS);
+  const clampedEnd = Math.min(total, endS);
+  if (clampedEnd <= clampedStart + MIN_SEG_EPSILON) return [];
+
+  const result: Coordinate[] = [samplePointAtDistance(pts, cumDist, clampedStart)];
+  for (let i = 1; i < pts.length - 1; i += 1) {
+    const d = cumDist[i];
+    if (d > clampedStart + MIN_SEG_EPSILON && d < clampedEnd - MIN_SEG_EPSILON) {
+      result.push([pts[i][0], pts[i][1]]);
+    }
+  }
+  result.push(samplePointAtDistance(pts, cumDist, clampedEnd));
+  return result;
+}
+
+function sampleFrameAtDistance(
+  pts: readonly Coordinate[],
+  cumDist: readonly number[],
+  distance: number,
+  halfWindowPx: number,
+): SampleFrame {
+  const total = cumDist[cumDist.length - 1];
+  const center = samplePointAtDistance(pts, cumDist, distance);
+  const halfWin = Math.max(1, halfWindowPx);
+
+  let pPrev = samplePointAtDistance(pts, cumDist, Math.max(0, distance - halfWin));
+  let pNext = samplePointAtDistance(pts, cumDist, Math.min(total, distance + halfWin));
+  let dx = pNext[0] - pPrev[0];
+  let dy = pNext[1] - pPrev[1];
+
+  if (Math.hypot(dx, dy) <= MIN_SEG_EPSILON) {
+    const smallWin = Math.max(0.25, halfWin * 0.25);
+    pPrev = samplePointAtDistance(pts, cumDist, Math.max(0, distance - smallWin));
+    pNext = samplePointAtDistance(pts, cumDist, Math.min(total, distance + smallWin));
+    dx = pNext[0] - pPrev[0];
+    dy = pNext[1] - pPrev[1];
+  }
+
+  if (Math.hypot(dx, dy) <= MIN_SEG_EPSILON) {
+    const segIdx = findSegmentIndex(cumDist, Math.min(Math.max(0, distance), total));
+    dx = pts[segIdx + 1][0] - pts[segIdx][0];
+    dy = pts[segIdx + 1][1] - pts[segIdx][1];
+  }
+
+  const theta = Math.atan2(dy, dx);
+  const tx = Math.cos(theta);
+  const ty = Math.sin(theta);
+  const lx = Math.sin(theta);
+  const ly = -Math.cos(theta);
+  return {
+    cx: center[0],
+    cy: center[1],
+    theta,
+    tx,
+    ty,
+    lx,
+    ly,
+    rx: -lx,
+    ry: -ly,
+  };
+}
+
+function computeSymbolCenters(
+  totalLengthPx: number,
+  endMarginPx: number,
+  symbolWidthPx: number,
+  spacingPx: number,
+): number[] {
+  const minCenter = endMarginPx + symbolWidthPx / 2;
+  const maxCenter = totalLengthPx - endMarginPx - symbolWidthPx / 2;
+  if (maxCenter < minCenter - MIN_SEG_EPSILON) return [];
+
+  const usableSpan = Math.max(0, maxCenter - minCenter);
+  const effectiveSpacing = Math.max(spacingPx, symbolWidthPx * MIN_SPACING_WIDTH_FACTOR);
+  const count = Math.floor(usableSpan / effectiveSpacing) + 1;
+  if (count <= 1) {
+    return [(minCenter + maxCenter) / 2];
+  }
+
+  const usedSpan = (count - 1) * effectiveSpacing;
+  const startOffset = minCenter + (usableSpan - usedSpan) / 2;
+  const centers: number[] = [];
+  for (let i = 0; i < count; i += 1) {
+    centers.push(startOffset + i * effectiveSpacing);
+  }
+  return centers;
+}
+
+function strokePolyline(
+  ctx: CanvasRenderingContext2D,
+  pts: readonly Coordinate[],
+  color: string,
+  lineWidthPx: number,
+  lineCap: CanvasLineCap,
+  lineJoin: CanvasLineJoin,
+  dashPx?: readonly number[],
+): void {
+  if (pts.length < 2) return;
+  ctx.beginPath();
+  ctx.moveTo(pts[0][0], pts[0][1]);
+  for (let i = 1; i < pts.length; i += 1) {
+    ctx.lineTo(pts[i][0], pts[i][1]);
+  }
+  ctx.strokeStyle = color;
+  ctx.lineWidth = lineWidthPx;
+  ctx.lineCap = lineCap;
+  ctx.lineJoin = lineJoin;
+  if (typeof ctx.setLineDash === 'function') {
+    ctx.setLineDash(dashPx && dashPx.length > 0 ? dashPx.slice() : []);
+  }
+  ctx.stroke();
+}
+
+function drawSolidTriangle(
+  ctx: CanvasRenderingContext2D,
+  frame: SampleFrame,
+  side: MeteorologicalSymbolSide,
+  baseWidthPx: number,
+  heightPx: number,
+  color: string,
+): void {
+  const halfBase = baseWidthPx / 2;
+  const nx = side === 'left' ? frame.lx : frame.rx;
+  const ny = side === 'left' ? frame.ly : frame.ry;
+
+  const b1x = frame.cx - frame.tx * halfBase;
+  const b1y = frame.cy - frame.ty * halfBase;
+  const tipX = frame.cx + nx * heightPx;
+  const tipY = frame.cy + ny * heightPx;
+  const b2x = frame.cx + frame.tx * halfBase;
+  const b2y = frame.cy + frame.ty * halfBase;
+
+  ctx.beginPath();
+  ctx.moveTo(b1x, b1y);
+  ctx.lineTo(tipX, tipY);
+  ctx.lineTo(b2x, b2y);
+  ctx.closePath();
+  ctx.fillStyle = color;
+  ctx.fill();
+}
+
+function drawSolidSemicircle(
+  ctx: CanvasRenderingContext2D,
+  frame: SampleFrame,
+  side: MeteorologicalSymbolSide,
+  diameterPx: number,
+  color: string,
+): void {
+  const radius = diameterPx / 2;
+  const anticlockwise = side === 'left';
+  ctx.beginPath();
+  ctx.arc(frame.cx, frame.cy, radius, frame.theta, frame.theta + Math.PI, anticlockwise);
+  ctx.closePath();
+  ctx.fillStyle = color;
+  ctx.fill();
+}
+
+function drawCrossingTick(
+  ctx: CanvasRenderingContext2D,
+  frame: SampleFrame,
+  halfLenPx: number,
+  tickWidthPx: number,
+  color: string,
+): void {
+  ctx.beginPath();
+  ctx.moveTo(frame.cx - frame.lx * halfLenPx, frame.cy - frame.ly * halfLenPx);
+  ctx.lineTo(frame.cx + frame.lx * halfLenPx, frame.cy + frame.ly * halfLenPx);
+  ctx.strokeStyle = color;
+  ctx.lineWidth = tickWidthPx;
+  ctx.lineCap = 'butt';
+  ctx.lineJoin = 'round';
+  if (typeof ctx.setLineDash === 'function') {
+    ctx.setLineDash([]);
+  }
+  ctx.stroke();
+}
+
+function offsetPolylineScreen(pts: readonly Coordinate[], offsetPx: number): Coordinate[] {
+  const count = pts.length;
+  if (count < 2) return [];
+  const segNormals: Coordinate[] = [];
+  for (let i = 0; i < count - 1; i += 1) {
+    const dx = pts[i + 1][0] - pts[i][0];
+    const dy = pts[i + 1][1] - pts[i][1];
+    const len = Math.hypot(dx, dy);
+    if (len <= MIN_SEG_EPSILON) {
+      segNormals.push([0, -1]);
+    } else {
+      segNormals.push([dy / len, -dx / len]);
+    }
+  }
+
+  const result: Coordinate[] = [];
+  for (let i = 0; i < count; i += 1) {
+    let nx: number;
+    let ny: number;
+    let scale = 1;
+    if (i === 0) {
+      nx = segNormals[0][0];
+      ny = segNormals[0][1];
+    } else if (i === count - 1) {
+      nx = segNormals[count - 2][0];
+      ny = segNormals[count - 2][1];
+    } else {
+      const nPrev = segNormals[i - 1];
+      const nNext = segNormals[i];
+      const avgX = nPrev[0] + nNext[0];
+      const avgY = nPrev[1] + nNext[1];
+      const avgLen = Math.hypot(avgX, avgY);
+      if (avgLen <= MIN_SEG_EPSILON) {
+        nx = nNext[0];
+        ny = nNext[1];
+      } else {
+        nx = avgX / avgLen;
+        ny = avgY / avgLen;
+        const dot = Math.max(0.5, nx * nPrev[0] + ny * nPrev[1]);
+        scale = Math.min(2, 1 / dot);
+      }
+    }
+    result.push([pts[i][0] + nx * offsetPx * scale, pts[i][1] + ny * offsetPx * scale]);
+  }
+  return result;
+}
+
+function drawConvergencePair(
+  ctx: CanvasRenderingContext2D,
+  frame: SampleFrame,
+  arrowLenPx: number,
+  shaftWidthPx: number,
+  color: string,
+): void {
+  const headLen = arrowLenPx * 0.52;
+  const headHalfW = arrowLenPx * 0.34;
+  const signs = [1, -1];
+  for (let i = 0; i < signs.length; i += 1) {
+    const sign = signs[i];
+    const ux = frame.lx * sign;
+    const uy = frame.ly * sign;
+    const tailX = frame.cx + ux * arrowLenPx;
+    const tailY = frame.cy + uy * arrowLenPx;
+    const baseX = frame.cx + ux * headLen;
+    const baseY = frame.cy + uy * headLen;
+
+    ctx.beginPath();
+    ctx.moveTo(tailX, tailY);
+    ctx.lineTo(baseX, baseY);
+    ctx.strokeStyle = color;
+    ctx.lineWidth = shaftWidthPx;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    if (typeof ctx.setLineDash === 'function') {
+      ctx.setLineDash([]);
+    }
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.moveTo(frame.cx, frame.cy);
+    ctx.lineTo(baseX + frame.tx * headHalfW, baseY + frame.ty * headHalfW);
+    ctx.lineTo(baseX - frame.tx * headHalfW, baseY - frame.ty * headHalfW);
+    ctx.closePath();
+    ctx.fillStyle = color;
+    ctx.fill();
+  }
+}
+
+function drawInlineFlowArrow(
+  ctx: CanvasRenderingContext2D,
+  frame: SampleFrame,
+  arrowLenPx: number,
+  halfWidthPx: number,
+  flowDir: 1 | -1,
+  color: string,
+): void {
+  const dirX = frame.tx * flowDir;
+  const dirY = frame.ty * flowDir;
+  const tipX = frame.cx + dirX * (arrowLenPx * 0.55);
+  const tipY = frame.cy + dirY * (arrowLenPx * 0.55);
+  const backX = frame.cx - dirX * (arrowLenPx * 0.45);
+  const backY = frame.cy - dirY * (arrowLenPx * 0.45);
+  const notchX = frame.cx - dirX * (arrowLenPx * 0.2);
+  const notchY = frame.cy - dirY * (arrowLenPx * 0.2);
+
+  ctx.beginPath();
+  ctx.moveTo(tipX, tipY);
+  ctx.lineTo(backX + frame.lx * halfWidthPx, backY + frame.ly * halfWidthPx);
+  ctx.lineTo(notchX, notchY);
+  ctx.lineTo(backX - frame.lx * halfWidthPx, backY - frame.ly * halfWidthPx);
+  ctx.closePath();
+  ctx.fillStyle = color;
+  ctx.fill();
+}
+
+function positiveOr(value: unknown, fallback: number): number {
+  const num = Number(value);
+  return Number.isFinite(num) && num > 0 ? num : fallback;
+}
+
+export function createLineSymbolRenderer(
+  type: LineSymbolType,
+  params: MeteorologicalParams,
+  theme: MeteorologicalSymbolTheme,
+): RenderFunction {
+  const primaryColor = typeof params.color === 'string' && params.color.trim() ? params.color.trim() : theme.color;
+  const secondaryColor = theme.secondaryColor || '#2878c8';
+  const lineWidthCss = positiveOr(params.lineWidth, theme.lineWidth);
+  const symbolSizeCss = positiveOr(params.symbolSizePx, theme.symbolSizePx ?? 14);
+  const spacingCss = positiveOr(params.symbolSpacingPx, theme.symbolSpacingPx ?? 38);
+  const endMarginCss = positiveOr(theme.endMarginPx, 14);
+  const symbolSide: MeteorologicalSymbolSide = params.symbolSide === 'right' ? 'right' : 'left';
+  const phase: 0 | 1 = params.phase === 1 ? 1 : 0;
+  const flowDir: 1 | -1 = params.flowDirection === 'reverse' ? -1 : 1;
+  const showConvergenceCue = params.showConvergenceCue !== false;
+  const isDoubleDashedShear =
+    type === 'ShearLine' &&
+    (params.linePattern === 'double-dashed' || (!params.linePattern && theme.shearMode === 'double-dashed'));
+  const doubleDashOffsetCss = positiveOr(theme.doubleDashOffsetPx, 2.5);
+  const doubleDashPatternCss =
+    Array.isArray(theme.lineDash) && theme.lineDash.length > 0 ? theme.lineDash.slice() : [12, 8];
+  const baseDashCss = params.linePattern ? resolveLineDash(params.linePattern) : undefined;
+
+  return (pixelCoordinates, state) => {
+    const ctx = state.context;
+    if (!ctx) return;
+    const parts = unpackLineParts(pixelCoordinates, state);
+    if (parts.length === 0) return;
+
+    const pixelRatio = Number.isFinite(state.pixelRatio) && state.pixelRatio > 0 ? state.pixelRatio : 1;
+    const lineWidthPx = lineWidthCss * pixelRatio;
+    const symbolWidthPx = symbolSizeCss * pixelRatio;
+    const triangleHeightPx = symbolWidthPx * 0.8;
+    const spacingPx = spacingCss * pixelRatio;
+    const endMarginPx = endMarginCss * pixelRatio;
+    const dashPx = baseDashCss ? baseDashCss.map((d) => d * pixelRatio) : undefined;
+    const halfWindowPx = symbolWidthPx / 2;
+
+    ctx.save();
+    try {
+      for (let p = 0; p < parts.length; p += 1) {
+        const pts = parts[p];
+        const cumDist = buildCumulativeDistances(pts);
+        const totalLength = cumDist[cumDist.length - 1];
+        if (totalLength <= MIN_SEG_EPSILON) continue;
+
+        const centers = computeSymbolCenters(totalLength, endMarginPx, symbolWidthPx, spacingPx);
+
+        switch (type) {
+          case 'ColdFront': {
+            strokePolyline(ctx, pts, primaryColor, lineWidthPx, 'round', 'round', dashPx);
+            for (let i = 0; i < centers.length; i += 1) {
+              const frame = sampleFrameAtDistance(pts, cumDist, centers[i], halfWindowPx);
+              drawSolidTriangle(ctx, frame, symbolSide, symbolWidthPx, triangleHeightPx, primaryColor);
+            }
+            break;
+          }
+          case 'WarmFront': {
+            strokePolyline(ctx, pts, primaryColor, lineWidthPx, 'round', 'round', dashPx);
+            for (let i = 0; i < centers.length; i += 1) {
+              const frame = sampleFrameAtDistance(pts, cumDist, centers[i], halfWindowPx);
+              drawSolidSemicircle(ctx, frame, symbolSide, symbolWidthPx, primaryColor);
+            }
+            break;
+          }
+          case 'StationaryFront': {
+            const warmSide = symbolSide;
+            const coldSide: MeteorologicalSymbolSide = warmSide === 'left' ? 'right' : 'left';
+            if (centers.length === 0) {
+              const fallbackColor = phase === 0 ? primaryColor : secondaryColor;
+              strokePolyline(ctx, pts, fallbackColor, lineWidthPx, 'butt', 'round');
+              break;
+            }
+            for (let i = 0; i < centers.length; i += 1) {
+              const isWarm = (i + phase) % 2 === 0;
+              const segStart = i === 0 ? 0 : (centers[i - 1] + centers[i]) / 2;
+              const segEnd = i === centers.length - 1 ? totalLength : (centers[i] + centers[i + 1]) / 2;
+              const segPts = slicePolyline(pts, cumDist, segStart, segEnd);
+              strokePolyline(ctx, segPts, isWarm ? primaryColor : secondaryColor, lineWidthPx, 'butt', 'round');
+            }
+            for (let i = 0; i < centers.length; i += 1) {
+              const isWarm = (i + phase) % 2 === 0;
+              const frame = sampleFrameAtDistance(pts, cumDist, centers[i], halfWindowPx);
+              if (isWarm) {
+                drawSolidSemicircle(ctx, frame, warmSide, symbolWidthPx, primaryColor);
+              } else {
+                drawSolidTriangle(ctx, frame, coldSide, symbolWidthPx, triangleHeightPx, secondaryColor);
+              }
+            }
+            break;
+          }
+          case 'OccludedFront': {
+            strokePolyline(ctx, pts, primaryColor, lineWidthPx, 'round', 'round', dashPx);
+            for (let i = 0; i < centers.length; i += 1) {
+              const isSemicircle = (i + phase) % 2 === 0;
+              const frame = sampleFrameAtDistance(pts, cumDist, centers[i], halfWindowPx);
+              if (isSemicircle) {
+                drawSolidSemicircle(ctx, frame, symbolSide, symbolWidthPx, primaryColor);
+              } else {
+                drawSolidTriangle(ctx, frame, symbolSide, symbolWidthPx, triangleHeightPx, primaryColor);
+              }
+            }
+            break;
+          }
+          case 'ShearLine': {
+            if (isDoubleDashedShear) {
+              const offsetPx = doubleDashOffsetCss * pixelRatio;
+              const doubleWidthPx =
+                Math.max(1.5, Math.min(lineWidthCss * 0.55, doubleDashOffsetCss * 1.1)) * pixelRatio;
+              const doubleDashPx = doubleDashPatternCss.map((d) => d * pixelRatio);
+              const leftPts = offsetPolylineScreen(pts, offsetPx);
+              const rightPts = offsetPolylineScreen(pts, -offsetPx);
+              strokePolyline(ctx, leftPts, primaryColor, doubleWidthPx, 'butt', 'round', doubleDashPx);
+              strokePolyline(ctx, rightPts, primaryColor, doubleWidthPx, 'butt', 'round', doubleDashPx);
+              break;
+            }
+            strokePolyline(ctx, pts, primaryColor, lineWidthPx, 'round', 'round', dashPx);
+            const tickHalfLenPx = symbolWidthPx * 0.55;
+            const tickWidthPx = Math.max(2, lineWidthCss * 0.75) * pixelRatio;
+            for (let i = 0; i < centers.length; i += 1) {
+              const frame = sampleFrameAtDistance(pts, cumDist, centers[i], halfWindowPx);
+              drawCrossingTick(ctx, frame, tickHalfLenPx, tickWidthPx, primaryColor);
+            }
+            break;
+          }
+          case 'ConvergenceLine': {
+            strokePolyline(ctx, pts, primaryColor, lineWidthPx, 'round', 'round', dashPx);
+            if (!showConvergenceCue) break;
+            const shaftWidthPx = Math.max(1.5, lineWidthCss * 0.5) * pixelRatio;
+            for (let i = 0; i < centers.length; i += 1) {
+              const frame = sampleFrameAtDistance(pts, cumDist, centers[i], halfWindowPx);
+              drawConvergencePair(ctx, frame, symbolWidthPx, shaftWidthPx, primaryColor);
+            }
+            break;
+          }
+          case 'JetAxis':
+          case 'Streamline': {
+            strokePolyline(ctx, pts, primaryColor, lineWidthPx, 'round', 'round', dashPx);
+            const arrowHalfW =
+              type === 'JetAxis' ? Math.max(symbolWidthPx * 0.55, lineWidthPx * 0.95) : symbolWidthPx * 0.52;
+            for (let i = 0; i < centers.length; i += 1) {
+              const frame = sampleFrameAtDistance(pts, cumDist, centers[i], halfWindowPx);
+              drawInlineFlowArrow(ctx, frame, symbolWidthPx, arrowHalfW, flowDir, primaryColor);
+            }
+            break;
+          }
+          default:
+            strokePolyline(ctx, pts, primaryColor, lineWidthPx, 'round', 'round', dashPx);
+            break;
+        }
+      }
+    } finally {
+      ctx.restore();
+    }
+  };
+}
+
+/** Simplified wide-stroke hitDetectionRenderer avoiding symbol layout during pointermove/hit-testing. */
+export function createLineHitDetectionRenderer(lineWidthCss: number): RenderFunction {
+  const safeWidthCss = positiveOr(lineWidthCss, 4);
+  const hitWidthCss = Math.max(14, safeWidthCss + 10);
+
+  return (pixelCoordinates, state) => {
+    const ctx = state.context;
+    if (!ctx) return;
+    const parts = unpackLineParts(pixelCoordinates, state);
+    if (parts.length === 0) return;
+
+    const pixelRatio = Number.isFinite(state.pixelRatio) && state.pixelRatio > 0 ? state.pixelRatio : 1;
+    const hitWidthPx = hitWidthCss * pixelRatio;
+
+    ctx.save();
+    try {
+      for (let p = 0; p < parts.length; p += 1) {
+        strokePolyline(ctx, parts[p], '#000000', hitWidthPx, 'round', 'round');
+      }
+    } finally {
+      ctx.restore();
+    }
+  };
+}
+
+export function createMeteorologicalLineRenderers(
+  type: LineSymbolType,
+  params: MeteorologicalParams,
+  theme: MeteorologicalSymbolTheme,
+): LineRenderers {
+  const effectiveWidthCss = positiveOr(params.lineWidth, theme.lineWidth);
+  return {
+    renderer: createLineSymbolRenderer(type, params, theme),
+    hitDetectionRenderer: createLineHitDetectionRenderer(effectiveWidthCss),
+  };
+}
