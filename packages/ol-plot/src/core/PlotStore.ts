@@ -1,27 +1,41 @@
 import { Feature, Observable } from 'ol';
 import { PlotHistory } from './PlotHistory';
 import type Plot from '../base';
-import type { Coordinate } from '../types';
+import type { Coordinate, PlotFeatureParams } from '../types';
 import type { PlotTypesSource } from '../utils/PlotTypes';
 import { getuuid } from '../utils/utils';
 import PlotEvent from './PlotEvent';
+import {
+  cloneGeomEnvelope,
+  cloneJsonValue,
+  cloneParamsRecord,
+  geomEnvelopesEqual,
+  isManagedStyle,
+  valuesEqual,
+} from './managedParams';
 
 interface Snapshot {
   feature: Feature;
   geometry: any;
   points: Coordinate[];
   properties: Record<string, unknown>;
+  geomParams: unknown;
   style: ReturnType<Feature['getStyle']>;
 }
 
 function snapshot(feature: Feature): Snapshot {
-  const properties = feature.getProperties();
-  delete properties[feature.getGeometryName()];
+  const rawProps = feature.getProperties();
+  delete rawProps[feature.getGeometryName()];
+  const properties: Record<string, unknown> = { ...rawProps };
+  if (Object.prototype.hasOwnProperty.call(properties, 'params')) {
+    properties.params = cloneJsonValue(properties.params);
+  }
   const geometry = feature.getGeometry() as PlotTypesSource;
   return {
     feature,
     geometry,
     properties,
+    geomParams: cloneGeomEnvelope(geometry.get('params')),
     points: geometry.getPoints().map(([x, y]) => [x, y]),
     style: feature.getStyle(),
   };
@@ -113,7 +127,13 @@ export class PlotStore extends Observable {
   }
 
   setStyle(feature: Feature, style: ReturnType<Feature['getStyle']>, mergeMs = 0) {
-    if (feature.get('locked') || !this.source.hasFeature(feature) || this.pending.has(feature)) return false;
+    if (
+      feature.get('locked') ||
+      isManagedStyle(feature) ||
+      !this.source.hasFeature(feature) ||
+      this.pending.has(feature)
+    )
+      return false;
     const before = feature.getStyle();
     if (before === style) return false;
     const apply = (value: typeof before) => {
@@ -130,14 +150,23 @@ export class PlotStore extends Observable {
   }
 
   private restore(data: Snapshot) {
-    const { feature, geometry, properties, points, style } = data;
+    const { feature, geometry, properties, geomParams, points, style } = data;
     if (feature.getGeometry() !== geometry) feature.setGeometry(geometry);
     feature.getKeys().forEach((key) => {
       if (key !== feature.getGeometryName() && !Object.prototype.hasOwnProperty.call(properties, key))
         feature.unset(key);
     });
-    feature.setProperties(properties);
-    geometry.setPoints(points.slice());
+    const restoredProps: Record<string, unknown> = { ...properties };
+    if (Object.prototype.hasOwnProperty.call(restoredProps, 'params')) {
+      restoredProps.params = cloneJsonValue(restoredProps.params);
+    }
+    feature.setProperties(restoredProps);
+    if (geomParams !== undefined) {
+      geometry.set('params', cloneGeomEnvelope(geomParams));
+    } else if (geometry.get('params') !== undefined) {
+      geometry.unset('params');
+    }
+    geometry.setPoints(points.map(([x, y]) => [x, y]));
     feature.setStyle(style);
     this.notify(feature, 'update');
   }
@@ -150,10 +179,15 @@ export class PlotStore extends Observable {
     if (
       before.geometry === after.geometry &&
       before.style === after.style &&
+      geomEnvelopesEqual(before.geomParams, after.geomParams) &&
       before.points.length === after.points.length &&
       before.points.every(([x, y], i) => after.points[i][0] === x && after.points[i][1] === y) &&
       Object.keys(before.properties).length === Object.keys(after.properties).length &&
-      Object.keys(before.properties).every((k) => before.properties[k] === after.properties[k])
+      Object.keys(before.properties).every((k) =>
+        k === 'params'
+          ? valuesEqual(before.properties[k], after.properties[k])
+          : before.properties[k] === after.properties[k],
+      )
     )
       return;
     this.history.record({ undo: () => this.restore(before), redo: () => this.restore(after) });
@@ -165,8 +199,42 @@ export class PlotStore extends Observable {
     if (!f || (f.get('locked') && properties.locked !== false)) return false;
     if (Object.keys(properties).some((k) => ['geometry', 'isPlot', 'plotType', '__proto__'].includes(k))) return false;
     if (properties.locked && this.ctx.plotEdit.activePlot === f) this.ctx.plotEdit.deactivate();
+    const hasParams = Object.prototype.hasOwnProperty.call(properties, 'params');
+    const nextProps: Record<string, unknown> = { ...properties };
+    const nextParams = hasParams ? cloneJsonValue(properties.params) : undefined;
+    const g = f.getGeometry() as PlotTypesSource | undefined;
+    const paramsChanged =
+      hasParams && (!valuesEqual(f.get('params'), nextParams) || !valuesEqual(g?.get('params')?.params, nextParams));
+    if (hasParams) {
+      if (paramsChanged && nextParams !== undefined) nextProps.params = nextParams;
+      else delete nextProps.params;
+    }
     this.begin(f);
-    f.setProperties(properties);
+    if (Object.keys(nextProps).length > 0) f.setProperties(nextProps);
+    if (paramsChanged && nextParams === undefined) f.unset('params');
+    if (paramsChanged && g) {
+      const prevEnvelope = g.get('params');
+      const baseEnvelope =
+        prevEnvelope && typeof prevEnvelope === 'object' ? { ...(prevEnvelope as Record<string, unknown>) } : {};
+      if (nextParams !== undefined) {
+        baseEnvelope.params = cloneJsonValue(nextParams);
+      } else {
+        delete baseEnvelope.params;
+      }
+      g.set('params', baseEnvelope);
+      if (typeof g.getPoints === 'function' && typeof g.setPoints === 'function') {
+        const pts = g.getPoints();
+        if (pts.length >= 1) g.setPoints(pts.slice());
+      }
+      if (isManagedStyle(f) && typeof f.getStyle() !== 'function') {
+        const plotType = String(g.getPlotType?.() ?? f.get('plotType') ?? '');
+        const resolved = this.ctx.plotDraw.registry.resolveStyle(plotType, {
+          params: cloneParamsRecord(nextParams),
+        });
+        if (resolved) f.setStyle(resolved);
+      }
+      f.changed();
+    }
     this.commit(f);
     return true;
   }
@@ -174,17 +242,35 @@ export class PlotStore extends Observable {
   copy(id: string | number, offset: Coordinate = [0, 0]) {
     const f = this.get(id);
     if (!f) return undefined;
-    const { properties, points, style } = snapshot(f);
+    const { properties, points, style, geomParams } = snapshot(f);
     const g = f.getGeometry() as PlotTypesSource;
+    const plotType = g.getPlotType();
+    const rawParams = cloneParamsRecord(properties.params ?? (geomParams as PlotFeatureParams | undefined)?.params);
+    const restoreEnvelope: PlotFeatureParams =
+      geomParams && typeof geomParams === 'object' ? { ...(geomParams as PlotFeatureParams) } : {};
+    if (rawParams !== undefined) restoreEnvelope.params = cloneParamsRecord(rawParams);
     const shape = this.ctx.plotDraw.registry.restore(
-      g.getPlotType(),
+      plotType,
       points.map(([x, y]) => [x + offset[0], y + offset[1]]),
-      g.get('params'),
+      restoreEnvelope,
     );
     if (!shape) return undefined;
     const copy = new Feature(shape);
-    copy.setProperties(properties);
-    copy.setStyle(style);
+    const copyProps: Record<string, unknown> = { ...properties };
+    const shapeMergedParams = cloneParamsRecord(shape.get('params')?.params ?? rawParams);
+    if (shapeMergedParams !== undefined) {
+      copyProps.params = shapeMergedParams;
+      shape.set('params', { ...(shape.get('params') || {}), params: cloneParamsRecord(shapeMergedParams) });
+    }
+    copy.setProperties(copyProps);
+    if (isManagedStyle(copy)) {
+      const resolved = this.ctx.plotDraw.registry.resolveStyle(plotType, {
+        params: cloneParamsRecord(shapeMergedParams),
+      });
+      copy.setStyle(resolved ?? style);
+    } else {
+      copy.setStyle(style);
+    }
     this.source.addFeature(copy);
     return copy;
   }

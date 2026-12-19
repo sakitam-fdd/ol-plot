@@ -122,6 +122,7 @@ export interface PlotShapeCapabilities {
   rotatable?: boolean;
   scalable?: boolean;
   editableVertices?: boolean;
+  compound?: boolean;
 }
 
 export interface PlotGeometryContext {
