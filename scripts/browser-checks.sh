@@ -17,3 +17,4 @@ node scripts/browser-umd.cjs
 node scripts/playground-view.cjs
 node scripts/browser-smoke.cjs
 node scripts/browser-quality.cjs
+node scripts/browser-meteorology.cjs

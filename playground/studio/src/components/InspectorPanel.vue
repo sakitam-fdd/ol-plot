@@ -18,6 +18,7 @@ import {
 import AnalyticsPanel from './AnalyticsPanel.vue';
 import SpatialOpsPanel from './SpatialOpsPanel.vue';
 import type { BenchmarkMetric, StudioFeatureSummary } from '../composables/usePlotStudio';
+import { METEOROLOGICAL_UI_CAPABILITIES } from '../data/catalog';
 import type { Coordinate } from 'ol-plot';
 import {
   DEFAULT_METEOROLOGICAL_THEME,
@@ -77,6 +78,7 @@ const props = defineProps<{
   lastControlEvent: string;
   lastSelfIntersectionResult: string;
   featuresList: StudioFeatureSummary[];
+  meteorologicalCount: number;
   benchmarks: BenchmarkMetric[];
   isBenchmarking: boolean;
   isExporting: boolean;
@@ -145,25 +147,25 @@ const meteoColorInputId = useId();
 const meteoSpacingRangeId = useId();
 
 const meteoType = computed(() => props.primarySelected?.meteoType ?? null);
-const isMeteoFront = computed(() => Boolean(props.primarySelected?.isFront));
-const isMeteoDirectional = computed(() => Boolean(props.primarySelected?.isDirectional));
-const hasMeteoPhase = computed(
-  () => meteoType.value === 'StationaryFront' || meteoType.value === 'OccludedFront',
-);
-const hasMeteoSpacing = computed(
-  () =>
-    isMeteoFront.value ||
-    isMeteoDirectional.value ||
-    meteoType.value === 'ShearLine' ||
-    meteoType.value === 'ConvergenceLine',
-);
-const hasMeteoLinePattern = computed(
-  () =>
-    meteoType.value === 'RidgeAxis' ||
-    meteoType.value === 'TroughAxis' ||
-    meteoType.value === 'ShearLine' ||
-    meteoType.value === 'SquallLine',
-);
+const meteoCaps = computed(() => (meteoType.value ? METEOROLOGICAL_UI_CAPABILITIES[meteoType.value] : null));
+const isMeteoFront = computed(() => Boolean(meteoCaps.value?.isFront));
+const isMeteoDirectional = computed(() => Boolean(meteoCaps.value?.isDirectional));
+const hasMeteoPhase = computed(() => Boolean(meteoCaps.value?.hasPhase));
+const hasMeteoSpacing = computed(() => {
+  if (!meteoCaps.value?.hasSpacing) return false;
+  if (
+    meteoType.value === 'ShearLine' &&
+    (props.inspectorDraft.meteoLinePattern === 'double-dashed' ||
+      (!props.inspectorDraft.meteoLinePattern && DEFAULT_METEOROLOGICAL_THEME.ShearLine.shearMode === 'double-dashed'))
+  ) {
+    return false;
+  }
+  if (meteoType.value === 'ConvergenceLine' && !props.inspectorDraft.meteoShowConvergenceCue) {
+    return false;
+  }
+  return true;
+});
+const hasMeteoLinePattern = computed(() => Boolean(meteoCaps.value?.hasLinePattern));
 const meteoDefaultColor = computed(() =>
   meteoType.value ? DEFAULT_METEOROLOGICAL_THEME[meteoType.value].color : '#2878c8',
 );
@@ -174,7 +176,7 @@ const isMeteoCustomColor = computed(
 const meteoLinePatternOptions = computed<Array<{ value: '' | MeteorologicalLinePattern; label: string }>>(() => {
   if (meteoType.value === 'ShearLine') {
     return [
-      { value: '', label: '默认（对称法向短标记）' },
+      { value: '', label: '默认（跟随主题）' },
       { value: 'double-dashed', label: '平行双虚线 (double-dashed)' },
     ];
   }
@@ -711,7 +713,7 @@ const topologyOps: Array<{ op: Operation; label: string }> = [
                     <option value="history">历史 (history)</option>
                     <option value="live">实况 (live)</option>
                     <option value="forecast">预报 (forecast)</option>
-                    <option value="amended">修订 (amended)</option>
+                    <option value="amended">订正 (amended)</option>
                   </select>
                 </label>
                 <label class="min-w-0 space-y-1">
@@ -1159,7 +1161,8 @@ const topologyOps: Array<{ op: Operation; label: string }> = [
               </button>
               <button
                 type="button"
-                class="col-span-2 inline-flex h-8 items-center justify-center gap-1 rounded border border-input font-medium hover:bg-accent"
+                :disabled="meteorologicalCount === 0"
+                class="col-span-2 inline-flex h-8 items-center justify-center gap-1 rounded border border-input font-medium hover:bg-accent disabled:cursor-not-allowed disabled:opacity-45 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                 @click="emit('exportJson', 'meteo-geojson')"
               >
                 <Download class="h-3.5 w-3.5" aria-hidden="true" />

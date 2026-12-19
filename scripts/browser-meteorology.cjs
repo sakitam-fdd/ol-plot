@@ -1,6 +1,8 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
-const { resolve } = require('node:path');
+const http = require('node:http');
+const path = require('node:path');
+const { resolve } = path;
 const { chromium } = require('playwright');
 const { buildSync } = require('esbuild');
 
@@ -313,6 +315,149 @@ window.verifyHitDetectionAndZIndex = () => {
   if (hitStorm !== storm) throw new Error('Failed to hit ThunderstormArea independently');
 
   return { layerCount, overlapRgba, stormOnlyRgba, labelInk };
+};
+
+function analyzeDecorationDiff(baseCanvas, decoCanvas, dpr) {
+  const w = baseCanvas.width;
+  const h = baseCanvas.height;
+  const baseData = baseCanvas.getContext('2d').getImageData(0, 0, w, h).data;
+  const decoData = decoCanvas.getContext('2d').getImageData(0, 0, w, h).data;
+  const gridW = Math.ceil(w / dpr);
+  const gridH = Math.ceil(h / dpr);
+  const diffMask = new Uint8Array(gridW * gridH);
+  let diffPixels = 0;
+  let outsideLeakPixels = 0;
+
+  for (let py = 0; py < h; py += 1) {
+    const gy = Math.min(gridH - 1, Math.floor(py / dpr));
+    for (let px = 0; px < w; px += 1) {
+      const idx = (py * w + px) * 4;
+      const delta =
+        Math.abs(decoData[idx] - baseData[idx]) +
+        Math.abs(decoData[idx + 1] - baseData[idx + 1]) +
+        Math.abs(decoData[idx + 2] - baseData[idx + 2]) +
+        Math.abs(decoData[idx + 3] - baseData[idx + 3]);
+      if (delta > 35) {
+        diffPixels += 1;
+        const gx = Math.min(gridW - 1, Math.floor(px / dpr));
+        diffMask[gy * gridW + gx] = 1;
+        if (baseData[idx + 3] === 0) {
+          outsideLeakPixels += 1;
+        }
+      }
+    }
+  }
+
+  const visited = new Uint8Array(gridW * gridH);
+  let clusters = 0;
+  const queueX = [];
+  const queueY = [];
+  for (let y = 0; y < gridH; y += 1) {
+    for (let x = 0; x < gridW; x += 1) {
+      const pos = y * gridW + x;
+      if (!diffMask[pos] || visited[pos]) continue;
+      visited[pos] = 1;
+      let clusterSize = 0;
+      queueX.length = 0;
+      queueY.length = 0;
+      queueX.push(x);
+      queueY.push(y);
+      let head = 0;
+      while (head < queueX.length) {
+        const cx = queueX[head];
+        const cy = queueY[head];
+        head += 1;
+        clusterSize += 1;
+        for (let dy = -2; dy <= 2; dy += 1) {
+          const ny = cy + dy;
+          if (ny < 0 || ny >= gridH) continue;
+          for (let dx = -2; dx <= 2; dx += 1) {
+            const nx = cx + dx;
+            if (nx < 0 || nx >= gridW) continue;
+            const nPos = ny * gridW + nx;
+            if (diffMask[nPos] && !visited[nPos]) {
+              visited[nPos] = 1;
+              queueX.push(nx);
+              queueY.push(ny);
+            }
+          }
+        }
+      }
+      if (clusterSize >= 12) {
+        clusters += 1;
+      }
+    }
+  }
+
+  return { diffPixels, outsideLeakPixels, clusters };
+}
+
+window.verifyThunderstormTiering = () => {
+  const map = activeMap;
+  const plot = activePlot;
+  const dpr = activeDpr;
+
+  const measureCase = (pts) => {
+    plot.plotUtils.removeAllFeatures();
+    const feat = drawScreenShape(map, plot, 'ThunderstormArea', pts, { showDecorations: false });
+    const baseCanvas = compositeVectorCanvases(map, dpr);
+    if (!updateMeteorologicalParams(plot, feat.getId(), { showDecorations: true })) {
+      throw new Error('Failed to enable ThunderstormArea decorations');
+    }
+    map.renderSync();
+    const decoCanvas = compositeVectorCanvases(map, dpr);
+    return analyzeDecorationDiff(baseCanvas, decoCanvas, dpr);
+  };
+
+  // Small (< 1800 CSS px² even under 0.5 rad rotation): 0 lightning bolts
+  const small = measureCase([
+    [269, 199],
+    [291, 199],
+    [291, 221],
+    [269, 221],
+  ]);
+  if (small.diffPixels !== 0 || small.clusters !== 0) {
+    throw new Error('Small ThunderstormArea (< 1800 CSS px²) should render 0 bolts: ' + JSON.stringify(small));
+  }
+
+  // Medium (1800..14400 CSS px²): exactly 1 lightning bolt, strictly clipped inside polygon
+  const medium = measureCase([
+    [248, 178],
+    [312, 178],
+    [312, 242],
+    [248, 242],
+  ]);
+  if (medium.clusters !== 1 || medium.outsideLeakPixels !== 0) {
+    throw new Error('Medium ThunderstormArea should render 1 clipped bolt: ' + JSON.stringify(medium));
+  }
+
+  // Large (>= 14400 CSS px²): up to 3 lightning bolts (3 on wide rect), strictly clipped inside polygon
+  const large = measureCase([
+    [145, 115],
+    [415, 115],
+    [415, 305],
+    [145, 305],
+  ]);
+  if (large.clusters < 2 || large.clusters > 3 || large.outsideLeakPixels !== 0) {
+    throw new Error('Large ThunderstormArea should render 2..3 clipped bolts: ' + JSON.stringify(large));
+  }
+
+  // Concave polygon: all bolts clipped strictly inside interior (0 pixels leaking into concave notch)
+  const concave = measureCase([
+    [130, 80],
+    [430, 80],
+    [430, 155],
+    [235, 155],
+    [235, 265],
+    [430, 265],
+    [430, 340],
+    [130, 340],
+  ]);
+  if (concave.clusters < 1 || concave.clusters > 3 || concave.outsideLeakPixels !== 0) {
+    throw new Error('Concave ThunderstormArea bolts leaked or failed: ' + JSON.stringify(concave));
+  }
+
+  return { small, medium, large, concave };
 };
 
 window.setupEditTarget = (rendererMode) => {
@@ -945,6 +1090,14 @@ async function run() {
       const hitZSummary = await page.evaluate(() => window.verifyHitDetectionAndZIndex());
       assert.equal(hitZSummary.layerCount, 1);
 
+      // 3b. ThunderstormArea screen-area tiering (<1800px² -> 0, medium -> 1, large -> up to 3 clipped bolts)
+      const tierSummary = await page.evaluate(() => window.verifyThunderstormTiering());
+      assert.equal(tierSummary.small.clusters, 0);
+      assert.equal(tierSummary.medium.clusters, 1);
+      assert.ok(tierSummary.large.clusters >= 2 && tierSummary.large.clusters <= 3);
+      assert.equal(tierSummary.large.outsideLeakPixels, 0);
+      assert.equal(tierSummary.concave.outsideLeakPixels, 0);
+
       // 4. PlotEdit drag + vertex insert/remove in 'dom' & 'canvas' modes
       await runEditChecks(page);
 
@@ -977,17 +1130,17 @@ async function run() {
       assert.deepEqual(pageErrors, [], `Page errors in ${sc.name}: ${pageErrors.join('; ')}`);
       assert.deepEqual(consoleErrors, [], `Console errors in ${sc.name}: ${consoleErrors.join('; ')}`);
       console.log(
-        `[PASS] ${sc.name}: 12 shapes, bounds, hit+zIndex, dom/canvas edit, flip/reverse, round-trip, exportMap`,
+        `[PASS] ${sc.name}: 12 shapes, bounds, hit+zIndex, storm tiering (${tierSummary.small.clusters}/${tierSummary.medium.clusters}/${tierSummary.large.clusters}), dom/canvas edit, flip/reverse, round-trip, exportMap`,
       );
       await page.close();
     }
 
-    // 8. Dedicated clean page for repeated create/draw/edit/destroy leak check (isolated from exportMap's 10s revokeObjectURL timer)
+    // 8. Dedicated clean page for repeated create/draw/edit/destroy leak check (20 x 50 = 1000 cycles, matching browser-quality.cjs)
     const leakPage = await browser.newPage({
       viewport: { width: 720, height: 540 },
       deviceScaleFactor: 1,
     });
-    leakPage.setDefaultTimeout(10000);
+    leakPage.setDefaultTimeout(30000);
     const leakPageErrors = [];
     const leakConsoleErrors = [];
     leakPage.on('pageerror', (err) => leakPageErrors.push(err.message));
@@ -1014,8 +1167,10 @@ async function run() {
       'Leaked DOM nodes after 50 same-map cycles',
     );
 
-    await leakPage.evaluate(() => window.verifyFullLifecycleCycles(60));
-    await leakPage.waitForTimeout(200);
+    for (let batch = 0; batch < 20; batch += 1) {
+      await leakPage.evaluate(() => window.verifyFullLifecycleCycles(50));
+    }
+    await leakPage.waitForTimeout(250);
     const cdp = await leakPage.context().newCDPSession(leakPage);
     await cdp.send('HeapProfiler.collectGarbage');
     const { result } = await cdp.send('Runtime.evaluate', { expression: 'window.PlotClass.prototype' });
@@ -1025,20 +1180,346 @@ async function run() {
       functionDeclaration: 'function(){return this.length}',
       returnByValue: true,
     });
-    assert.equal(retained.result.value, 0, 'Retained Plot instances after 60 cycles: ' + retained.result.value);
+    assert.equal(retained.result.value, 0, 'Retained Plot instances after 1000 cycles: ' + retained.result.value);
     assert.equal(
       await leakPage
         .locator('.ol-viewport,.ol-plot-midpoint,.plot-helper-control-point-div,.ol-plot-edit-layer,.ol-plot-vertex-menu')
         .count(),
       0,
-      'Leaked DOM nodes after 60 full map+plot cycles',
+      'Leaked DOM nodes after 1000 full map+plot cycles',
     );
     assert.deepEqual(leakPageErrors, [], `Leak check page errors: ${leakPageErrors.join('; ')}`);
     assert.deepEqual(leakConsoleErrors, [], `Leak check console errors: ${leakConsoleErrors.join('; ')}`);
-    console.log('[PASS] Lifecycle leak check: 50 same-map + 60 full map/plot cycles (0 leaked layers/overlays/DOM, 0 retained Plot)');
+    console.log('[PASS] Lifecycle leak check: 50 same-map + 1000 full map/plot cycles (0 leaked layers/overlays/DOM, 0 retained Plot)');
     await leakPage.close();
+
+    // 9. Studio built bundle E2E verification
+    await runStudioChecks(browser);
   } finally {
     await browser.close();
+  }
+}
+
+const TRANSPARENT_PNG_1X1 = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=',
+  'base64',
+);
+
+const MIME_TYPES = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'application/javascript; charset=utf-8',
+  '.mjs': 'application/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.json': 'application/json; charset=utf-8',
+  '.woff': 'font/woff',
+  '.woff2': 'font/woff2',
+};
+
+function startStaticServer(rootDir) {
+  return new Promise((resolvePromise, rejectPromise) => {
+    const server = http.createServer((req, res) => {
+      const reqPath = decodeURIComponent((req.url || '/').split('?')[0]);
+      const normalized = reqPath === '/' ? 'index.html' : reqPath.replace(/^\/+/, '');
+      const fullPath = resolve(rootDir, normalized);
+      const rel = path.relative(rootDir, fullPath);
+      if (rel.startsWith('..') || path.isAbsolute(rel)) {
+        res.writeHead(403);
+        res.end('Forbidden');
+        return;
+      }
+      if (!fs.existsSync(fullPath) || fs.statSync(fullPath).isDirectory()) {
+        res.writeHead(404);
+        res.end('Not found');
+        return;
+      }
+      const ext = path.extname(fullPath).toLowerCase();
+      res.writeHead(200, { 'Content-Type': MIME_TYPES[ext] || 'application/octet-stream' });
+      fs.createReadStream(fullPath).pipe(res);
+    });
+    server.on('error', rejectPromise);
+    server.listen(0, '127.0.0.1', () => {
+      const addr = server.address();
+      resolvePromise({
+        url: `http://127.0.0.1:${addr.port}/`,
+        close: () => new Promise((done) => server.close(() => done())),
+      });
+    });
+  });
+}
+
+async function runStudioChecks(browser) {
+  const studioDistDir = resolve('playground/studio/dist');
+  const studioIndex = resolve(studioDistDir, 'index.html');
+  if (!fs.existsSync(studioIndex)) {
+    if (process.env.SKIP_STUDIO_E2E === '1') {
+      console.log('[SKIP] Studio E2E skipped (SKIP_STUDIO_E2E=1)');
+      return;
+    }
+    throw new Error(
+      `Missing built Studio bundle at ${studioIndex}. Run "pnpm --dir playground/studio build" first.`,
+    );
+  }
+
+  const server = await startStaticServer(studioDistDir);
+  try {
+    const page = await browser.newPage({
+      viewport: { width: 1440, height: 900 },
+      deviceScaleFactor: 1,
+      acceptDownloads: true,
+    });
+    page.setDefaultTimeout(15000);
+
+    const pageErrors = [];
+    const consoleErrors = [];
+    page.on('pageerror', (err) => pageErrors.push(err.message));
+    page.on('console', (msg) => {
+      if (msg.type() === 'error') consoleErrors.push(msg.text());
+    });
+
+    // Serve transparent 1x1 CORS-safe PNG for external map tiles so offline E2E has 0 console errors and 0 canvas taint
+    await page.route(/^https?:\/\//, (route) => {
+      const url = route.request().url();
+      if (url.startsWith(server.url)) {
+        return route.continue();
+      }
+      return route.fulfill({
+        status: 200,
+        contentType: 'image/png',
+        headers: { 'Access-Control-Allow-Origin': '*' },
+        body: TRANSPARENT_PNG_1X1,
+      });
+    });
+
+    await page.goto(server.url, { waitUntil: 'networkidle' });
+    const mapLocator = page.locator('[aria-label="OL Plot 可交互态势标绘地图"]');
+    await mapLocator.waitFor({ state: 'visible' });
+    await page.waitForSelector('[aria-label="OL Plot 可交互态势标绘地图"] canvas');
+
+    // 1. Zero horizontal overflow at 1440px
+    const overflow1440 = await page.evaluate(
+      () => document.documentElement.scrollWidth - window.innerWidth,
+    );
+    assert.ok(overflow1440 <= 0, `Studio horizontal overflow at 1440px: ${overflow1440}px`);
+
+    // 2. Disabled state on '导出气象 GeoJSON' when 0 meteorological features exist
+    const inspector = page.locator('aside').nth(1);
+    await inspector.getByRole('tab', { name: '高级编辑' }).click();
+    const exportMeteoBtn = inspector.getByRole('button', { name: /导出气象 GeoJSON/ });
+    assert.equal(await exportMeteoBtn.isDisabled(), true, '导出气象 GeoJSON should be disabled when 0 meteo features exist');
+    await inspector.getByRole('tab', { name: '样式属性' }).click();
+
+    // 3. Verify all 12 meteorological tools are present under '气象标绘' category
+    const sidebar = page.locator('aside').first();
+    await sidebar.getByRole('button', { name: '气象标绘', exact: true }).click();
+    const expectedLabels = [
+      '冷锋',
+      '暖锋',
+      '静止锋',
+      '锢囚锋',
+      '高压脊',
+      '低压槽',
+      '切变线',
+      '辐合线',
+      '飑线',
+      '急流轴',
+      '流线',
+      '雷暴区',
+    ];
+    for (const label of expectedLabels) {
+      await sidebar.locator('button', { hasText: label }).first().waitFor({ state: 'visible' });
+    }
+    const toolGridButtons = sidebar.locator('div.grid.grid-cols-2:not([role="group"]) > button');
+    const visibleToolButtons = await toolGridButtons.count();
+    assert.equal(visibleToolButtons, 12, `Expected 12 meteorological tool buttons, got ${visibleToolButtons}`);
+
+    const mapBox = await mapLocator.boundingBox();
+    assert.ok(mapBox && mapBox.width > 300 && mapBox.height > 300, 'Studio map bounding box invalid');
+
+    const drawMultiPoint = async (toolLabel, relPts) => {
+      await toolGridButtons.filter({ hasText: toolLabel }).first().click();
+      for (const [rx, ry] of relPts) {
+        await page.mouse.click(mapBox.x + mapBox.width * rx, mapBox.y + mapBox.height * ry);
+        await page.waitForTimeout(40);
+      }
+      await page.getByRole('button', { name: '完成绘制' }).click();
+      await page.waitForTimeout(80);
+    };
+
+    const undoBtn = page.getByRole('button', { name: '撤销', exact: true });
+    const redoBtn = page.getByRole('button', { name: '重做', exact: true });
+
+    // 4. Draw ColdFront -> dedicated meteorological Inspector renders, generic static style UI is blocked
+    await drawMultiPoint('冷锋', [
+      [0.25, 0.45],
+      [0.5, 0.38],
+      [0.72, 0.48],
+    ]);
+    const meteoInspector = inspector.locator('section[aria-label="气象标绘专属属性"]');
+    await meteoInspector.waitFor({ state: 'visible' });
+    assert.ok((await meteoInspector.textContent()).includes('ColdFront'), 'Inspector did not show ColdFront');
+    assert.equal(
+      await inspector.locator('h3', { hasText: '矢量符号外观' }).count(),
+      0,
+      'Generic static style UI must not render for meteorological features',
+    );
+
+    // 导出气象 GeoJSON is now enabled
+    await inspector.getByRole('tab', { name: '高级编辑' }).click();
+    assert.equal(await exportMeteoBtn.isDisabled(), false, '导出气象 GeoJSON should be enabled once ColdFront exists');
+    await inspector.getByRole('tab', { name: '样式属性' }).click();
+
+    // 5. One-click flip + Undo/Redo
+    const flipBtn = meteoInspector.getByRole('button', { name: /翻转符号侧/ });
+    assert.ok((await flipBtn.textContent()).includes('当前左侧'), 'Initial ColdFront side should be left');
+    await flipBtn.click();
+    assert.ok((await flipBtn.textContent()).includes('当前右侧'), 'ColdFront side should flip to right');
+    await undoBtn.click();
+    assert.ok((await flipBtn.textContent()).includes('当前左侧'), 'Undo should restore ColdFront side to left');
+    await redoBtn.click();
+    assert.ok((await flipBtn.textContent()).includes('当前右侧'), 'Redo should restore ColdFront side to right');
+
+    // 6. Draw JetAxis -> one-click reverse + Undo/Redo
+    await drawMultiPoint('急流轴', [
+      [0.24, 0.62],
+      [0.52, 0.58],
+      [0.76, 0.64],
+    ]);
+    await meteoInspector.waitFor({ state: 'visible' });
+    assert.ok((await meteoInspector.textContent()).includes('JetAxis'), 'Inspector did not show JetAxis');
+    const reverseBtn = meteoInspector.getByRole('button', { name: /反向流向/ });
+    assert.ok((await reverseBtn.textContent()).includes('当前正向'), 'Initial JetAxis direction should be forward');
+    await reverseBtn.click();
+    assert.ok((await reverseBtn.textContent()).includes('当前反向'), 'JetAxis direction should reverse');
+    await undoBtn.click();
+    assert.ok((await reverseBtn.textContent()).includes('当前正向'), 'Undo should restore JetAxis forward');
+    await redoBtn.click();
+    assert.ok((await reverseBtn.textContent()).includes('当前反向'), 'Redo should restore JetAxis reverse');
+
+    // 7. ShearLine default label & spacing hidden in double-dashed mode + ConvergenceLine spacing hidden when cue off
+    await drawMultiPoint('切变线', [
+      [0.3, 0.72],
+      [0.65, 0.72],
+    ]);
+    const shearSelect = meteoInspector.locator('select').first();
+    const firstOptionText = await shearSelect.locator('option').first().textContent();
+    assert.equal(firstOptionText.trim(), '默认（跟随主题）', 'ShearLine default option label mismatch');
+    const spacingInput = meteoInspector.getByLabel('符号间距像素数值');
+    assert.equal(await spacingInput.count(), 1, 'ShearLine ticks mode should show spacing control');
+    await shearSelect.selectOption('double-dashed');
+    assert.equal(await spacingInput.count(), 0, 'ShearLine double-dashed mode should hide spacing control');
+
+    await drawMultiPoint('辐合线', [
+      [0.3, 0.78],
+      [0.65, 0.78],
+    ]);
+    assert.equal(await spacingInput.count(), 1, 'ConvergenceLine with cue on should show spacing control');
+    const cueCheckbox = meteoInspector.locator('label', { hasText: '显示双侧辐合箭头' }).locator('input[type="checkbox"]');
+    await cueCheckbox.uncheck();
+    assert.equal(await spacingInput.count(), 0, 'ConvergenceLine with cue off should hide spacing control');
+
+    // 8. Special Marker editing works without snapping back, with Undo/Redo
+    await sidebar.getByRole('tab', { name: /图层清单/ }).click();
+    await sidebar.locator('li button', { hasText: '锦江险情标记点' }).first().click();
+    const markerSection = inspector.locator('section', { has: page.locator('h3', { hasText: '特殊标记点外观' }) });
+    await markerSection.waitFor({ state: 'visible' });
+    const markerLabelInput = markerSection.locator('input[type="text"]');
+    const markerColorInput = markerSection.locator('input[type="color"]');
+    assert.equal(await markerLabelInput.inputValue(), '险情标记 #1');
+    await markerLabelInput.fill('演练新标记');
+    await markerColorInput.fill('#10b981');
+    await markerSection.getByRole('button', { name: '应用特殊标记外观' }).click();
+    assert.equal(await markerLabelInput.inputValue(), '演练新标记', 'Special Marker label snapped back after apply');
+    assert.equal((await markerColorInput.inputValue()).toLowerCase(), '#10b981', 'Special Marker color snapped back');
+
+    await undoBtn.click();
+    assert.equal(await markerLabelInput.inputValue(), '险情标记 #1', 'Undo did not revert Special Marker label');
+    await redoBtn.click();
+    assert.equal(await markerLabelInput.inputValue(), '演练新标记', 'Redo did not replay Special Marker label');
+
+    // 9. Scene export -> blank scenario (verifies 导出气象 GeoJSON disables again) -> Scene import restore
+    await inspector.getByRole('tab', { name: '高级编辑' }).click();
+    const sceneDownloadPromise = page.waitForEvent('download', { timeout: 10000 });
+    await inspector.getByRole('button', { name: '导出 Scene' }).click();
+    const sceneDownload = await sceneDownloadPromise;
+    const scenePath = await sceneDownload.path();
+    const sceneText = fs.readFileSync(scenePath, 'utf8');
+    const sceneJson = JSON.parse(sceneText);
+    const savedCf = sceneJson.features.find((f) => f.properties?.type === 'ColdFront');
+    const savedJet = sceneJson.features.find((f) => f.properties?.type === 'JetAxis');
+    const savedMarker = sceneJson.features.find((f) => f.id === 'flood-marker-hub');
+    assert.equal(savedCf?.properties?.params?.symbolSide, 'right', 'Exported scene missing ColdFront symbolSide');
+    assert.equal(savedJet?.properties?.params?.flowDirection, 'reverse', 'Exported scene missing JetAxis flowDirection');
+    assert.equal(savedMarker?.properties?.params?.label, '演练新标记', 'Exported scene missing updated Marker label');
+
+    // Switch to blank scenario
+    await page.getByRole('button', { name: '切换业务演练场景' }).click();
+    await page.getByRole('menuitem', { name: /空白演练画布/ }).click();
+    await page.waitForTimeout(100);
+    assert.equal(
+      await exportMeteoBtn.isDisabled(),
+      true,
+      '导出气象 GeoJSON should be disabled again on blank canvas',
+    );
+
+    // Restore exported scene via file input
+    await inspector.locator('input[type="file"]').setInputFiles({
+      name: 'restored-scene.json',
+      mimeType: 'application/json',
+      buffer: Buffer.from(sceneText, 'utf8'),
+    });
+    await page.waitForTimeout(150);
+    assert.equal(
+      await exportMeteoBtn.isDisabled(),
+      false,
+      '导出气象 GeoJSON should re-enable after restoring scene with meteorological features',
+    );
+
+    // Verify restored ColdFront and Special Marker state in Inspector
+    await inspector.getByRole('tab', { name: '样式属性' }).click();
+    await sidebar.locator('li button', { hasText: '冷锋' }).first().click();
+    await meteoInspector.waitFor({ state: 'visible' });
+    assert.ok(
+      (await meteoInspector.getByRole('button', { name: /翻转符号侧/ }).textContent()).includes('当前右侧'),
+      'Restored ColdFront did not preserve right side',
+    );
+    await sidebar.locator('li button', { hasText: '锦江险情标记点' }).first().click();
+    await markerSection.waitFor({ state: 'visible' });
+    assert.equal(await markerLabelInput.inputValue(), '演练新标记', 'Restored Special Marker did not preserve label');
+
+    // 10. PNG export from Studio
+    const pngDownloadPromise = page.waitForEvent('download', { timeout: 15000 });
+    await page.getByRole('button', { name: '导出态势 PNG 图像' }).click();
+    const pngDownload = await pngDownloadPromise;
+    assert.equal(pngDownload.suggestedFilename(), 'plot.png');
+    const pngBuf = fs.readFileSync(await pngDownload.path());
+    const pngInfo = await decodePngInfo(page, pngBuf);
+    assert.ok(pngInfo.width > 300 && pngInfo.height > 300, 'Studio PNG export dimensions invalid');
+    assert.ok(pngInfo.inkCount > 500, 'Studio PNG export unexpectedly blank: ' + pngInfo.inkCount);
+
+    // 11. Responsive zero horizontal overflow across 768px and 375px
+    for (const [width, height] of [
+      [768, 1024],
+      [375, 812],
+    ]) {
+      await page.setViewportSize({ width, height });
+      await page.waitForTimeout(120);
+      const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+      assert.ok(overflow <= 0, `Studio horizontal overflow at ${width}px: ${overflow}px`);
+      const box = await mapLocator.boundingBox();
+      assert.ok(box && box.width > 200 && box.height > 200, `Studio map unusable at ${width}px`);
+    }
+
+    assert.deepEqual(pageErrors, [], `Studio page errors: ${pageErrors.join('; ')}`);
+    assert.deepEqual(consoleErrors, [], `Studio console errors: ${consoleErrors.join('; ')}`);
+    console.log(
+      '[PASS] Studio E2E: 12 meteo tools, dedicated Inspector, flip/reverse+undo/redo, ShearLine/ConvergenceLine spacing UX, Special Marker update+undo/redo, disabled GeoJSON button, scene restore, PNG export, 1440/768/375 responsive check',
+    );
+    await page.close();
+  } finally {
+    await server.close();
   }
 }
 

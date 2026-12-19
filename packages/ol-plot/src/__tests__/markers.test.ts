@@ -144,4 +144,88 @@ describe('special point markers (ol-plot/markers)', () => {
     expect((restoredAll[0].getStyle() as Style).getText()?.getText()).toBe('物资点 A');
     expect(((restoredAll[1].getStyle() as Style).getImage() as Icon).getSrc()).toContain('data:image/svg+xml');
   });
+
+  test('updates special marker and Pennant via PlotStore.update with automatic style refresh, undo/redo, and scene persistence', () => {
+    const plot = createPlot();
+    cleanups.push(() => plot.destroy());
+    cleanups.push(registerMarkerShapes(plot.plotDraw.registry));
+
+    expect(
+      plot.plotDraw.drawCoordinates('Marker', [[100, 200]], {
+        params: { color: '#ef4444', scale: 1, label: '初始标记' },
+      }),
+    ).toBe(true);
+    expect(
+      plot.plotDraw.drawCoordinates('Favorite', [[300, 400]], {
+        params: { color: '#f59e0b', scale: 1, variant: 'star', label: '星标' },
+      }),
+    ).toBe(true);
+    expect(
+      plot.plotDraw.drawCoordinates(PlotTypes.PENNANT, [[500, 600]], {
+        params: { color: '#2563eb', scale: 1, label: '前哨旗' },
+      }),
+    ).toBe(true);
+
+    const [marker, favorite, pennant] = plot.store.getAll();
+    plot.history.clear();
+
+    // Update Marker via PlotStore.update (the exact path Studio applyInspectorMarker uses)
+    expect(
+      plot.store.update(marker.getId()!, {
+        params: { color: '#10b981', scale: 1.6, label: '已更新标记' },
+      }),
+    ).toBe(true);
+    expect(marker.get('params')).toEqual({ color: '#10b981', scale: 1.6, label: '已更新标记' });
+    expect((marker.getGeometry() as any).get('params')?.params).toEqual({
+      color: '#10b981',
+      scale: 1.6,
+      label: '已更新标记',
+    });
+    expect((marker.getStyle() as Style).getText()?.getText()).toBe('已更新标记');
+    expect(((marker.getStyle() as Style).getImage() as Icon).getScale()).toBe(1.6);
+    expect(decodeURIComponent(((marker.getStyle() as Style).getImage() as Icon).getSrc() || '')).toContain('#10b981');
+
+    // Update Favorite variant & label + Pennant label
+    expect(
+      plot.store.update(favorite.getId()!, {
+        params: { color: '#e11d48', scale: 1.4, variant: 'heart', label: '心形收藏' },
+      }),
+    ).toBe(true);
+    expect((favorite.getStyle() as Style).getText()?.getText()).toBe('心形收藏');
+    expect(decodeURIComponent(((favorite.getStyle() as Style).getImage() as Icon).getSrc() || '')).toContain('29.5S5');
+
+    expect(
+      plot.store.update(pennant.getId()!, {
+        params: { color: '#059669', scale: 1.2, label: '二号旗' },
+      }),
+    ).toBe(true);
+    expect((pennant.getStyle() as Style).getText()?.getText()).toBe('二号旗');
+
+    // Export scene preserves updated marker params and restores refreshed style
+    const scene = plot.exportScene();
+    const exportedMarker = scene.features.find((f) => f.id === marker.getId())!;
+    expect(exportedMarker.properties.params).toEqual({ color: '#10b981', scale: 1.6, label: '已更新标记' });
+
+    // Undo reverts Pennant, Favorite, and Marker params + styles in reverse order
+    expect(plot.history.undo()).toBe(true);
+    expect((pennant.getStyle() as Style).getText()?.getText()).toBe('前哨旗');
+    expect(plot.history.undo()).toBe(true);
+    expect((favorite.getStyle() as Style).getText()?.getText()).toBe('星标');
+    expect(plot.history.undo()).toBe(true);
+    expect(marker.get('params')).toEqual({ color: '#ef4444', scale: 1, label: '初始标记' });
+    expect((marker.getStyle() as Style).getText()?.getText()).toBe('初始标记');
+    expect(((marker.getStyle() as Style).getImage() as Icon).getScale()).toBe(1);
+
+    // Redo replays Marker update cleanly
+    expect(plot.history.redo()).toBe(true);
+    expect(marker.get('params')).toEqual({ color: '#10b981', scale: 1.6, label: '已更新标记' });
+    expect((marker.getStyle() as Style).getText()?.getText()).toBe('已更新标记');
+
+    // Scene restore matches updated marker
+    plot.plotUtils.removeAllFeatures();
+    plot.importScene(scene);
+    const restoredMarker = plot.store.get(marker.getId()!)!;
+    expect(restoredMarker.get('params')).toEqual({ color: '#10b981', scale: 1.6, label: '已更新标记' });
+    expect((restoredMarker.getStyle() as Style).getText()?.getText()).toBe('已更新标记');
+  });
 });

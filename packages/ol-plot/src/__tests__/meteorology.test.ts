@@ -21,6 +21,7 @@ import {
   flipMeteorologicalSide,
   hasMeteorologicalSelfIntersection,
   importMeteorologicalGeoJSON,
+  isMeteorologicalGeoJSON,
   isMeteorologicalType,
   registerMeteorologicalShapes,
   reverseMeteorologicalDirection,
@@ -697,6 +698,50 @@ describe('helpers, managed style protection, copy isolation, editing and PlotUti
     expect(updateMeteorologicalParams(plot, frontId, { symbolSide: 'left' })).toBe(false);
   });
 
+  test('resets to defaultParams instead of resurrecting stale initialParams when params are cleared via store.update(id, { params: undefined })', () => {
+    const plot = createPlot();
+    cleanups.push(() => plot.destroy());
+    cleanups.push(registerMeteorologicalShapes(plot.plotDraw.registry));
+
+    expect(
+      plot.plotDraw.drawCoordinates(
+        'ColdFront',
+        [
+          [0, 100],
+          [240, 100],
+        ],
+        { params: { symbolSide: 'right', color: '#ff0000', label: '初始强冷锋' } },
+      ),
+    ).toBe(true);
+
+    const front = plot.store.getAll()[0];
+    const initialStyles = resolveFeatureStyles(front);
+    expect(initialStyles).toHaveLength(2);
+    expect(initialStyles[1].getText()?.getText()).toBe('初始强冷锋');
+
+    // Clearing params via store.update must fall back to defaultParams (symbolSide: 'left', default blue, no label)
+    expect(plot.store.update(front.getId()!, { params: undefined })).toBe(true);
+    expect(front.get('params')).toBeUndefined();
+    const clearedStyles = resolveFeatureStyles(front);
+    expect(clearedStyles).toHaveLength(1);
+
+    const rec = createMiniRecordingCtx();
+    clearedStyles[0].getRenderer()!(
+      [
+        [0, 100],
+        [240, 100],
+      ],
+      makeRenderState(rec.ctx, front, 1),
+    );
+    expect(rec.ops.find((o) => o.op === 'stroke')?.strokeStyle).toBe(DEFAULT_METEOROLOGICAL_THEME.ColdFront.color);
+
+    // Undo restores creation-time initial params and label
+    expect(plot.history.undo()).toBe(true);
+    const undoneStyles = resolveFeatureStyles(front);
+    expect(undoneStyles).toHaveLength(2);
+    expect(undoneStyles[1].getText()?.getText()).toBe('初始强冷锋');
+  });
+
   test('flipMeteorologicalSide flips only 4 fronts (preserving phase & controls) and reverseMeteorologicalDirection flips only JetAxis/Streamline', () => {
     const plot = createPlot();
     cleanups.push(() => plot.destroy());
@@ -1215,5 +1260,47 @@ describe('meteorological GeoJSON adapter (AC-11)', () => {
         ],
       }),
     ).toThrow(/not registered/);
+  });
+
+  test('isMeteorologicalGeoJSON detects canonical, snake_case, and custom-alias meteorological FeatureCollections', () => {
+    expect(isMeteorologicalGeoJSON(null)).toBe(false);
+    expect(isMeteorologicalGeoJSON({ type: 'Feature', features: [] })).toBe(false);
+    expect(isMeteorologicalGeoJSON({ type: 'FeatureCollection', features: [] })).toBe(false);
+
+    expect(
+      isMeteorologicalGeoJSON({
+        type: 'FeatureCollection',
+        features: [
+          { type: 'Feature', geometry: { type: 'LineString', coordinates: [] }, properties: { type: 'ColdFront' } },
+          {
+            type: 'Feature',
+            geometry: { type: 'Polygon', coordinates: [] },
+            properties: { type: 'thunderstorm_area' },
+          },
+          { type: 'Feature', geometry: { type: 'LineString', coordinates: [] }, properties: { type: 'JET_AXIS' } },
+        ],
+      }),
+    ).toBe(true);
+
+    // Mixed collection with non-meteorological feature returns false
+    expect(
+      isMeteorologicalGeoJSON({
+        type: 'FeatureCollection',
+        features: [
+          { type: 'Feature', geometry: { type: 'LineString', coordinates: [] }, properties: { type: 'ColdFront' } },
+          { type: 'Feature', geometry: { type: 'LineString', coordinates: [] }, properties: { type: 'Polyline' } },
+        ],
+      }),
+    ).toBe(false);
+
+    // Custom typeAliases are honored
+    const legacyCollection = {
+      type: 'FeatureCollection',
+      features: [
+        { type: 'Feature', geometry: { type: 'LineString', coordinates: [] }, properties: { type: '低压脊' } },
+      ],
+    };
+    expect(isMeteorologicalGeoJSON(legacyCollection)).toBe(false);
+    expect(isMeteorologicalGeoJSON(legacyCollection, { typeAliases: { 低压脊: 'TroughAxis' } })).toBe(true);
   });
 });

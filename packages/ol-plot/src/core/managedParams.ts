@@ -42,6 +42,46 @@ export function isManagedStyle(feature: Feature | null | undefined): boolean {
   return Boolean(feature?.get('managedStyle') || feature?.get('markerManagedStyle'));
 }
 
+interface ParamHolder {
+  get: (key: string) => unknown;
+  set: (key: string, value: unknown) => void;
+}
+
+/**
+ * Synchronize shape params between a feature and its geometry envelope.
+ * When `override` is true, writes `params` (including `undefined` to unset) to both sides;
+ * otherwise resolves `geometry.get('params')?.params ?? params`.
+ */
+export function syncFeatureShapeParams(
+  feature: Feature,
+  geometry: ParamHolder | null | undefined,
+  params?: unknown,
+  override = false,
+): Record<string, unknown> | undefined {
+  const geomEnvelope = geometry?.get('params');
+  const envelopeObj =
+    geomEnvelope && typeof geomEnvelope === 'object' && !Array.isArray(geomEnvelope)
+      ? (geomEnvelope as Record<string, unknown>)
+      : undefined;
+  const resolved = override ? cloneJsonValue(params) : cloneParamsRecord(envelopeObj?.params ?? params);
+
+  if (resolved !== undefined) {
+    feature.set('params', cloneJsonValue(resolved));
+    if (geometry) {
+      geometry.set('params', { ...(envelopeObj || {}), params: cloneJsonValue(resolved) });
+    }
+  } else if (override) {
+    feature.unset('params');
+    if (geometry) {
+      const nextEnvelope = { ...(envelopeObj || {}) };
+      delete nextEnvelope.params;
+      geometry.set('params', nextEnvelope);
+    }
+  }
+
+  return isPlainObject(resolved) ? cloneParamsRecord(resolved) : undefined;
+}
+
 export function valuesEqual(a: unknown, b: unknown): boolean {
   if (a === b || (Number.isNaN(a) && Number.isNaN(b))) return true;
   if (a === null || b === null || typeof a !== 'object' || typeof b !== 'object') return false;

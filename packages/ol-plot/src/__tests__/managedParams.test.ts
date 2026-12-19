@@ -644,6 +644,10 @@ describe('PlotUtils serialization round-trip and safe degradation', () => {
     const arrayStyles = [new Style({ renderer: () => undefined }), new Style({ text: new Text({ text: '70 kt' }) })];
     arrayRendererFeat.setStyle(arrayStyles);
 
+    const hitOnlyRendererFeat = makeLine();
+    const hitOnlyStyle = new Style({ hitDetectionRenderer: () => undefined });
+    hitOnlyRendererFeat.setStyle(hitOnlyStyle);
+
     const managedStaticFeat = makeLine();
     const managedStaticStyle = new Style({
       fill: new Fill({ color: 'rgba(255, 0, 0, 0.5)' }),
@@ -652,7 +656,7 @@ describe('PlotUtils serialization round-trip and safe degradation', () => {
     managedStaticFeat.set('managedStyle', true);
     managedStaticFeat.setStyle(managedStaticStyle);
 
-    [fnFeat, rendererFeat, arrayRendererFeat].forEach((feat) => {
+    [fnFeat, rendererFeat, arrayRendererFeat, hitOnlyRendererFeat].forEach((feat) => {
       const before = feat.getStyle();
       expect(plot.plotUtils.getStyleCode(feat)).toBeUndefined();
       expect(() => plot.plotUtils.setBorderColor(feat, '#000000')).not.toThrow();

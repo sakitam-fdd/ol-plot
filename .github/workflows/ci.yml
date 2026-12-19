@@ -38,6 +38,7 @@ jobs:
         run: |
           pnpm --filter ol-plot-vue build
           pnpm --dir playground/single build
+          pnpm --dir playground/studio build
           pnpm docs:build
           npm install --prefix "$RUNNER_TEMP/browser" --no-audit --no-fund playwright@1.56.1
           "$RUNNER_TEMP/browser/node_modules/.bin/playwright" install --with-deps chromium

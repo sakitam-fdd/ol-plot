@@ -20,7 +20,7 @@ import PlotEvent from './PlotEvent';
 import { getInteractionLease, type MapInteractionLease } from './InteractionLease';
 import { addHoleToGeometry, appendPartToGeometry, createCompoundFromDraft } from './compound';
 import { dragMode, resolveCoordinate } from './input';
-import { cloneParamsRecord } from './managedParams';
+import { cloneParamsRecord, syncFeatureShapeParams } from './managedParams';
 import { ShapeRegistry, minimumPoints, validGeometry } from './shapes';
 
 type Listener = (
@@ -614,15 +614,9 @@ class PlotDraw extends Observable {
       ].forEach((key) => {
         delete properties[key];
       });
-      const geomEnvelope = this.plot.get('params') as PlotFeatureParams | undefined;
-      const mergedParams = cloneParamsRecord(geomEnvelope?.params ?? this.plotParams?.params);
-      if (mergedParams !== undefined) {
-        properties.params = mergedParams;
-        this.plot.set('params', { ...(geomEnvelope || {}), params: cloneParamsRecord(mergedParams) });
-      } else {
-        delete properties.params;
-      }
+      delete properties.params;
       feature.setProperties(properties);
+      const mergedParams = syncFeatureShapeParams(feature, this.plot, this.plotParams?.params);
       if (this.plotParams.annotation) feature.setStyle(annotationStyle(this.plotParams.annotation));
       else if (this.plotParams.style) feature.setStyle(this.plotParams.style);
       else {
@@ -810,8 +804,7 @@ class PlotDraw extends Observable {
         this.ctx?.store?.begin(compoundTarget.feature);
         compoundTarget.feature.setGeometry(updated.geometry);
         compoundTarget.feature.set('plotType', updated.plotType);
-        const updatedParams = cloneParamsRecord(updated.geometry.get('params')?.params);
-        if (updatedParams !== undefined) compoundTarget.feature.set('params', updatedParams);
+        syncFeatureShapeParams(compoundTarget.feature, updated.geometry);
         this.ctx?.store?.commit(compoundTarget.feature);
         this.dispatchEvent(
           new PlotEvent('drawEnd', {
@@ -828,8 +821,7 @@ class PlotDraw extends Observable {
         const wrapped = createCompoundFromDraft(plotType as unknown as 'MultiPolygon' | 'MultiLineString', this.points);
         if (!wrapped) return false;
         feature.setGeometry(wrapped);
-        const wrappedParams = cloneParamsRecord(wrapped.get('params')?.params);
-        if (wrappedParams !== undefined) feature.set('params', wrappedParams);
+        syncFeatureShapeParams(feature, wrapped);
       }
       plot.finishDrawing();
       if ((event?.type === 'click' || event?.type === 'pointerup') && event.originalEvent) this.watchCompletion();

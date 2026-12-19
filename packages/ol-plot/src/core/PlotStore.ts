@@ -11,6 +11,7 @@ import {
   cloneParamsRecord,
   geomEnvelopesEqual,
   isManagedStyle,
+  syncFeatureShapeParams,
   valuesEqual,
 } from './managedParams';
 
@@ -206,34 +207,26 @@ export class PlotStore extends Observable {
     const paramsChanged =
       hasParams && (!valuesEqual(f.get('params'), nextParams) || !valuesEqual(g?.get('params')?.params, nextParams));
     if (hasParams) {
-      if (paramsChanged && nextParams !== undefined) nextProps.params = nextParams;
-      else delete nextProps.params;
+      delete nextProps.params;
     }
     this.begin(f);
     if (Object.keys(nextProps).length > 0) f.setProperties(nextProps);
-    if (paramsChanged && nextParams === undefined) f.unset('params');
-    if (paramsChanged && g) {
-      const prevEnvelope = g.get('params');
-      const baseEnvelope =
-        prevEnvelope && typeof prevEnvelope === 'object' ? { ...(prevEnvelope as Record<string, unknown>) } : {};
-      if (nextParams !== undefined) {
-        baseEnvelope.params = cloneJsonValue(nextParams);
-      } else {
-        delete baseEnvelope.params;
+    if (paramsChanged) {
+      syncFeatureShapeParams(f, g, nextParams, true);
+      if (g) {
+        if (typeof g.getPoints === 'function' && typeof g.setPoints === 'function') {
+          const pts = g.getPoints();
+          if (pts.length >= 1) g.setPoints(pts.slice());
+        }
+        if (isManagedStyle(f) && typeof f.getStyle() !== 'function') {
+          const plotType = String(g.getPlotType?.() ?? f.get('plotType') ?? '');
+          const resolved = this.ctx.plotDraw.registry.resolveStyle(plotType, {
+            params: cloneParamsRecord(nextParams),
+          });
+          if (resolved) f.setStyle(resolved);
+        }
+        f.changed();
       }
-      g.set('params', baseEnvelope);
-      if (typeof g.getPoints === 'function' && typeof g.setPoints === 'function') {
-        const pts = g.getPoints();
-        if (pts.length >= 1) g.setPoints(pts.slice());
-      }
-      if (isManagedStyle(f) && typeof f.getStyle() !== 'function') {
-        const plotType = String(g.getPlotType?.() ?? f.get('plotType') ?? '');
-        const resolved = this.ctx.plotDraw.registry.resolveStyle(plotType, {
-          params: cloneParamsRecord(nextParams),
-        });
-        if (resolved) f.setStyle(resolved);
-      }
-      f.changed();
     }
     this.commit(f);
     return true;
@@ -257,12 +250,9 @@ export class PlotStore extends Observable {
     if (!shape) return undefined;
     const copy = new Feature(shape);
     const copyProps: Record<string, unknown> = { ...properties };
-    const shapeMergedParams = cloneParamsRecord(shape.get('params')?.params ?? rawParams);
-    if (shapeMergedParams !== undefined) {
-      copyProps.params = shapeMergedParams;
-      shape.set('params', { ...(shape.get('params') || {}), params: cloneParamsRecord(shapeMergedParams) });
-    }
+    delete copyProps.params;
     copy.setProperties(copyProps);
+    const shapeMergedParams = syncFeatureShapeParams(copy, shape, rawParams);
     if (isManagedStyle(copy)) {
       const resolved = this.ctx.plotDraw.registry.resolveStyle(plotType, {
         params: cloneParamsRecord(shapeMergedParams),

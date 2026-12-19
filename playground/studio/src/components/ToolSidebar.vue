@@ -18,6 +18,7 @@ import {
   Trash2,
   Unlock,
 } from 'lucide-vue-next';
+import { DEFAULT_METEOROLOGICAL_THEME } from 'ol-plot/meteorology';
 import {
   ANNOTATION_CATALOG,
   CATEGORY_LABELS,
@@ -118,6 +119,15 @@ const toggleItems: Array<{ key: 'showVertices' | 'vertexTools' | 'snapEnabled' |
   { key: 'showAnchor', label: '十字准星' },
 ];
 
+const stationarySwatchStyle = {
+  background: `linear-gradient(90deg, ${DEFAULT_METEOROLOGICAL_THEME.StationaryFront.color} 50%, ${DEFAULT_METEOROLOGICAL_THEME.StationaryFront.secondaryColor || DEFAULT_METEOROLOGICAL_THEME.ColdFront.color} 50%)`,
+};
+
+const thunderstormSwatchStyle = {
+  borderColor: DEFAULT_METEOROLOGICAL_THEME.ThunderstormArea.color,
+  backgroundColor: DEFAULT_METEOROLOGICAL_THEME.ThunderstormArea.fillColor,
+};
+
 function markerIcon(id: string) {
   if (id === 'Marker') return MapPin;
   if (id === 'Favorite') return Star;
@@ -215,16 +225,13 @@ function markerIcon(id: string) {
                 <span
                   v-else-if="tool.isMeteorological && tool.id === 'StationaryFront'"
                   class="h-2.5 w-4 shrink-0 rounded-full border border-border/60"
-                  style="background: linear-gradient(90deg, #d84b45 50%, #2878c8 50%)"
+                  :style="stationarySwatchStyle"
                   aria-hidden="true"
                 />
                 <span
                   v-else-if="tool.isMeteorological && tool.id === 'ThunderstormArea'"
                   class="h-3 w-3 shrink-0 rounded-xs border border-dashed"
-                  :style="{
-                    borderColor: tool.defaultColor,
-                    backgroundColor: 'rgba(239, 178, 168, 0.45)',
-                  }"
+                  :style="thunderstormSwatchStyle"
                   aria-hidden="true"
                 />
                 <span

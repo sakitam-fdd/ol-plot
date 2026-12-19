@@ -797,6 +797,76 @@ describe('screen-space line symbol engine: fronts and core invariants', () => {
         if (cmd.y !== undefined) expect(Number.isFinite(cmd.y)).toBe(true);
       });
     });
+
+    // Short-line fallback vs large symbolSpacingPx: 60px line with 120px spacing degrades to base line only
+    const sixtyPx: Coordinate[] = [
+      [0, 100],
+      [60, 100],
+    ];
+    const recLargeSpacing = createRecordingContext();
+    createLineSymbolRenderer(
+      'ColdFront',
+      { symbolSpacingPx: 120 },
+      DEFAULT_METEOROLOGICAL_THEME.ColdFront,
+    )(sixtyPx, makeLineState(recLargeSpacing.ctx, new LineString(sixtyPx), 1));
+    expect(recLargeSpacing.ops.filter((o) => o.op === 'stroke')).toHaveLength(1);
+    expect(recLargeSpacing.ops.filter((o) => o.op === 'fill')).toHaveLength(0);
+
+    // At exactly 120px length with 120px spacing, one centered symbol fits cleanly
+    const oneTwentyPx: Coordinate[] = [
+      [0, 100],
+      [120, 100],
+    ];
+    const recExactSpacing = createRecordingContext();
+    createLineSymbolRenderer(
+      'ColdFront',
+      { symbolSpacingPx: 120 },
+      DEFAULT_METEOROLOGICAL_THEME.ColdFront,
+    )(oneTwentyPx, makeLineState(recExactSpacing.ctx, new LineString(oneTwentyPx), 1));
+    expect(recExactSpacing.ops.filter((o) => o.op === 'stroke')).toHaveLength(1);
+    expect(recExactSpacing.ops.filter((o) => o.op === 'fill')).toHaveLength(1);
+  });
+
+  test('respects custom MeteorologicalTheme.lineDash on line-symbol types while keeping ShearLine ticks solid by default', () => {
+    const coords: Coordinate[] = [
+      [0, 100],
+      [200, 100],
+    ];
+    const geom = new LineString(coords);
+    const customTheme = mergeMeteorologicalTheme({
+      ColdFront: { lineDash: [10, 6] },
+      ConvergenceLine: { lineDash: [8, 4, 2, 4] },
+    });
+
+    const recCold = createRecordingContext();
+    createLineSymbolRenderer('ColdFront', {}, customTheme.ColdFront)(coords, makeLineState(recCold.ctx, geom, 1));
+    expect(recCold.ops.find((o) => o.op === 'stroke')?.lineDash).toEqual([10, 6]);
+
+    // Explicit linePattern: 'solid' overrides custom theme.lineDash back to solid
+    const recColdSolid = createRecordingContext();
+    createLineSymbolRenderer(
+      'ColdFront',
+      { linePattern: 'solid' },
+      customTheme.ColdFront,
+    )(coords, makeLineState(recColdSolid.ctx, geom, 1));
+    expect(recColdSolid.ops.find((o) => o.op === 'stroke')?.lineDash).toEqual([]);
+
+    const recConv = createRecordingContext();
+    createLineSymbolRenderer(
+      'ConvergenceLine',
+      { showConvergenceCue: true },
+      customTheme.ConvergenceLine,
+    )(coords, makeLineState(recConv.ctx, geom, 1));
+    expect(recConv.ops.find((o) => o.op === 'stroke')?.lineDash).toEqual([8, 4, 2, 4]);
+
+    // ShearLine in default ticks mode ignores theme.lineDash (reserved for double-dashed mode)
+    const recShear = createRecordingContext();
+    createLineSymbolRenderer(
+      'ShearLine',
+      {},
+      DEFAULT_METEOROLOGICAL_THEME.ShearLine,
+    )(coords, makeLineState(recShear.ctx, geom, 1));
+    expect(recShear.ops.find((o) => o.op === 'stroke')?.lineDash).toEqual([]);
   });
 
   test('scales all physical pixel dimensions by pixelRatio, follows map rotation, and resets per MultiLineString part', () => {
