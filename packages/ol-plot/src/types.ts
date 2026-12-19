@@ -5,6 +5,42 @@ import type { PlotTypes } from './utils/PlotTypes';
 
 export type Coordinate = [number, number];
 
+export type PlotControlPointRenderer = 'dom' | 'canvas';
+
+export interface PlotControlPointStyle {
+  /** Control point circle radius in CSS px. Default: 5. */
+  radius?: number;
+  /** Control point fill color. Default: 'rgba(255, 255, 255, 0.6)'. */
+  fill?: string;
+  /** Control point stroke color. Default: '#000000'. */
+  stroke?: string;
+  /** Control point stroke width in CSS px. Default: 1. */
+  strokeWidth?: number;
+  /** Control point hovered fill color. Default: '#1b9de8'. */
+  hoverFill?: string;
+  /** Locked vertex fill color. Default: '#94a3b8'. */
+  lockedFill?: string;
+  /** Midpoint '+' handle radius in CSS px. Default: 11. */
+  midpointRadius?: number;
+  /** Midpoint '+' handle fill color. Default: '#ffffff'. */
+  midpointFill?: string;
+  /** Midpoint '+' handle stroke and '+' color. Default: '#143ca3'. */
+  midpointStroke?: string;
+  /** Vertex index label text color. Default: '#143ca3'. */
+  labelColor?: string;
+  /** Vertex index label background color. Default: '#ffffff'. */
+  labelBackground?: string;
+  /** Vertex index label font (Canvas font syntax). Default: '12px sans-serif'. */
+  labelFont?: string;
+}
+
+export interface PlotEditOptions {
+  /** Control point renderer mode ('dom' | 'canvas'). Default: 'dom'. */
+  controlPointRenderer?: PlotControlPointRenderer;
+  /** Optional style overrides for canvas control points. */
+  controlPointStyle?: PlotControlPointStyle;
+}
+
 export interface PlotOptions {
   /** Name used to find or create the SDK vector layer. */
   layerName?: string;
@@ -18,6 +54,10 @@ export interface PlotOptions {
   zoomToExtent?: boolean;
   /** Minimum pointer movement, in CSS pixels, accepted as a new control point. */
   pointTolerance?: number;
+  /** Control point renderer mode for PlotEdit ('dom' | 'canvas'). Default: 'dom'. */
+  editRenderer?: PlotControlPointRenderer;
+  /** Optional style overrides for canvas control points. */
+  controlPointStyle?: PlotControlPointStyle;
 }
 
 export interface PlotFeatureParams {

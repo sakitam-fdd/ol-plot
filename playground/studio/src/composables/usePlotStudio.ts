@@ -234,6 +234,7 @@ export function usePlotStudio(mapTarget: Ref<HTMLElement | null>) {
     snapVertex: true,
     snapEdge: true,
     snapMidpoint: true,
+    editRenderer: 'canvas' as 'canvas' | 'dom',
   });
 
   const extParams = reactive({
@@ -685,6 +686,7 @@ export function usePlotStudio(mapTarget: Ref<HTMLElement | null>) {
   function applyEditSettings() {
     const plot = plotRef.value;
     if (!plot) return;
+    plot.plotEdit.controlPointRenderer = drawOptions.editRenderer;
     plot.plotEdit.vertexTools = drawOptions.vertexTools;
     plot.plotEdit.snap = drawOptions.snapEnabled
       ? {
@@ -1817,6 +1819,7 @@ export function usePlotStudio(mapTarget: Ref<HTMLElement | null>) {
 
   watch(
     () => [
+      drawOptions.editRenderer,
       drawOptions.vertexTools,
       drawOptions.snapEnabled,
       drawOptions.snapVertex,
@@ -1851,6 +1854,7 @@ export function usePlotStudio(mapTarget: Ref<HTMLElement | null>) {
     const plot = new Plot(map, {
       zoomToExtent: false,
       historyLimit: 80,
+      editRenderer: drawOptions.editRenderer,
     });
 
     uninstallExtensions = registerDrawingShapes(plot.plotDraw.registry);

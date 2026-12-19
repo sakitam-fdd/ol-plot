@@ -5,9 +5,10 @@ import { bindAll, getuuid } from '@/utils/utils';
 
 import { BASE_HELP_CONTROL_POINT_ID, BASE_HELP_HIDDEN } from '@/constants';
 import PlotEvent from '@/core/PlotEvent';
+import { CanvasControlPointRenderer } from './CanvasControlPointRenderer';
 import { getInteractionLease, type MapInteractionLease } from './InteractionLease';
 import { touchDrag } from './touch';
-import type { PlotSnapOptions } from '../types';
+import type { PlotControlPointRenderer, PlotControlPointStyle, PlotEditOptions, PlotSnapOptions } from '../types';
 import { resolveCoordinate } from './input';
 import type Plot from '../base';
 import { editableVertices, minimumPoints, validGeometry } from './shapes';
@@ -42,9 +43,61 @@ class PlotEdit extends Observable {
 
   private menu?: HTMLElement;
 
-  vertexTools = false;
+  private menuCleanup?: () => void;
+
+  private _vertexTools = false;
+
+  private _controlPointRenderer: PlotControlPointRenderer = 'dom';
+
+  private _controlPointStyle?: PlotControlPointStyle;
+
+  private canvasRenderer?: CanvasControlPointRenderer;
 
   snap?: PlotSnapOptions;
+
+  get vertexTools(): boolean {
+    return this._vertexTools;
+  }
+
+  set vertexTools(value: boolean) {
+    const next = !!value;
+    if (next === this._vertexTools) return;
+    this._vertexTools = next;
+    if (!this.activePlot) return;
+    if (this._controlPointRenderer === 'canvas') {
+      this.canvasRenderer?.requestRender();
+    } else {
+      this.rebuild();
+    }
+  }
+
+  get controlPointRenderer(): PlotControlPointRenderer {
+    return this._controlPointRenderer;
+  }
+
+  set controlPointRenderer(mode: PlotControlPointRenderer) {
+    const next: PlotControlPointRenderer = mode === 'canvas' ? 'canvas' : 'dom';
+    if (next === this._controlPointRenderer) return;
+    const active = this.activePlot;
+    if (active) {
+      this.teardownActiveRenderer();
+    }
+    this._controlPointRenderer = next;
+    if (active) {
+      this.mountActiveRenderer(active);
+    }
+  }
+
+  get controlPointStyle(): PlotControlPointStyle | undefined {
+    return this._controlPointStyle;
+  }
+
+  set controlPointStyle(style: PlotControlPointStyle | undefined) {
+    this._controlPointStyle = style;
+    if (this._controlPointRenderer === 'canvas' && this.activePlot) {
+      this.canvasRenderer?.requestRender();
+    }
+  }
 
   private resolve(point: Point) {
     if (!this.snap || !this.ctx) return point;
@@ -59,7 +112,113 @@ class PlotEdit extends Observable {
     );
   }
 
+  private closeVertexMenu() {
+    this.menuCleanup?.();
+    this.menuCleanup = undefined;
+    this.menu?.remove();
+    this.menu = undefined;
+  }
+
+  private openVertexMenu(index: number, clientX: number, clientY: number) {
+    if (!this.activePlot || typeof document === 'undefined') return;
+    this.closeVertexMenu();
+    const cPnts = this.getControlPoints();
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'ol-plot-vertex-menu';
+    button.textContent = `删除顶点 ${index + 1}`;
+    button.style.left = `${clientX}px`;
+    button.style.top = `${clientY}px`;
+    button.disabled =
+      !!this.activePlot.get('lockedVertices')?.includes(index) ||
+      cPnts.length <= minimumPoints(this.activePlot.getGeometry());
+    button.onclick = () => {
+      this.closeVertexMenu();
+      this.removeVertex(index);
+    };
+    button.onblur = () => queueMicrotask(() => this.closeVertexMenu());
+    button.onkeydown = (key) => {
+      if (key.key === 'Escape') this.closeVertexMenu();
+    };
+    this.menu = button;
+    document.body.append(button);
+    if (button.disabled) {
+      const onKey = (key: KeyboardEvent) => {
+        if (key.key === 'Escape') this.closeVertexMenu();
+      };
+      const onPointerDown = (ev: Event) => {
+        if (ev.target !== button) this.closeVertexMenu();
+      };
+      document.addEventListener('keydown', onKey, true);
+      document.addEventListener('pointerdown', onPointerDown, true);
+      this.menuCleanup = () => {
+        document.removeEventListener('keydown', onKey, true);
+        document.removeEventListener('pointerdown', onPointerDown, true);
+      };
+    } else {
+      button.focus({ preventScroll: true });
+    }
+  }
+
+  private getOrCreateCanvasRenderer(): CanvasControlPointRenderer {
+    if (!this.canvasRenderer) {
+      this.canvasRenderer = new CanvasControlPointRenderer({
+        map: this.map,
+        mapViewport: this.mapViewport,
+        lease: this.lease,
+        leaseOwner: this.leaseOwner,
+        getActivePlot: () => this.activePlot,
+        getControlPoints: () => this.getControlPoints(),
+        getVertexTools: () => this._vertexTools,
+        getStyle: () => this._controlPointStyle,
+        resolvePoint: (point) => this.resolve(point),
+        hasSnap: () => !!this.snap,
+        beginTransaction: (feature) => this.ctx?.store.begin(feature),
+        commitTransaction: (feature) => this.ctx?.store.commit(feature),
+        insertVertex: (index, point) => this.insertVertex(index, point),
+        removeVertex: (index) => this.removeVertex(index),
+        openVertexMenu: (index, clientX, clientY) => this.openVertexMenu(index, clientX, clientY),
+        closeVertexMenu: () => this.closeVertexMenu(),
+      });
+    }
+    return this.canvasRenderer;
+  }
+
+  private mountActiveRenderer(plot: Feature) {
+    if (this._controlPointRenderer === 'canvas') {
+      this.getOrCreateCanvasRenderer().mount(plot);
+      return;
+    }
+    this.map.on('pointermove', this.plotMouseOverOutHandler);
+    this.initHelperDom();
+    this.initControlPoints();
+  }
+
+  private teardownActiveRenderer() {
+    this.closeVertexMenu();
+    if (this._controlPointRenderer === 'canvas') {
+      this.canvasRenderer?.unmount();
+      return;
+    }
+    if (this.activePlot && (this.activeControlPointId || this.startPoint)) {
+      this.ctx?.store.commit(this.activePlot);
+    }
+    this.mouseOver = false;
+    this.destroyHelperDom();
+    this.disconnectEventHandlers();
+    this.lease.releaseAll(this.leaseOwner);
+    this.elementTable = {};
+    this.activeControlPointId = null;
+    this.startPoint = null;
+    this.ghostControlPoints = [];
+  }
+
   private rebuild() {
+    this.closeVertexMenu();
+    if (this._controlPointRenderer === 'canvas') {
+      this.canvasRenderer?.requestRender();
+      return;
+    }
     this.destroyHelperDom();
     if (this.activePlot) {
       this.initHelperDom();
@@ -115,12 +274,19 @@ class PlotEdit extends Observable {
   constructor(
     map,
     private ctx?: Plot,
+    options?: PlotEditOptions,
   ) {
     super();
     if (map && map instanceof Map) {
       this.map = map;
     } else {
       throw new Error('传入的不是地图对象！');
+    }
+    if (options?.controlPointRenderer === 'canvas') {
+      this._controlPointRenderer = 'canvas';
+    }
+    if (options?.controlPointStyle) {
+      this._controlPointStyle = options.controlPointStyle;
     }
     /**
      * 当前地图容器
@@ -219,8 +385,7 @@ class PlotEdit extends Observable {
    * 销毁帮助提示DOM
    */
   private destroyHelperDom() {
-    this.menu?.remove();
-    this.menu = undefined;
+    this.closeVertexMenu();
     this.midpoints.forEach((m) => this.map.removeOverlay(m));
     this.midpoints = [];
     if (this.controlPoints && Array.isArray(this.controlPoints) && this.controlPoints.length > 0) {
@@ -268,24 +433,7 @@ class PlotEdit extends Observable {
               element.oncontextmenu = (e) => {
                 e.preventDefault();
                 e.stopPropagation();
-                this.menu?.remove();
-                const button = document.createElement('button');
-                button.type = 'button';
-                button.className = 'ol-plot-vertex-menu';
-                button.textContent = `删除顶点 ${index + 1}`;
-                button.style.left = `${e.clientX}px`;
-                button.style.top = `${e.clientY}px`;
-                button.disabled =
-                  !!this.activePlot.get('lockedVertices')?.includes(index) ||
-                  cPnts.length <= minimumPoints(this.activePlot.getGeometry());
-                button.onclick = () => this.removeVertex(index);
-                button.onblur = () => queueMicrotask(() => button.remove());
-                button.onkeydown = (key) => {
-                  if (key.key === 'Escape') button.remove();
-                };
-                this.menu = button;
-                document.body.append(button);
-                button.focus({ preventScroll: true });
+                this.openVertexMenu(index, e.clientX, e.clientY);
               };
             }
           }
@@ -414,9 +562,7 @@ class PlotEdit extends Observable {
           }),
         );
       }, 0);
-      this.map.on('pointermove', this.plotMouseOverOutHandler);
-      this.initHelperDom();
-      this.initControlPoints();
+      this.mountActiveRenderer(plot);
     }
   }
 
@@ -670,6 +816,7 @@ class PlotEdit extends Observable {
    * 取消激活工具
    */
   public deactivate() {
+    this.canvasRenderer?.finishSequence();
     if (this.activePlot) this.ctx?.store.commit(this.activePlot);
     window.clearTimeout(this.activeTimer);
     if (this.activePlot) {
@@ -681,12 +828,15 @@ class PlotEdit extends Observable {
     }
     this.activePlot = null;
     this.mouseOver = false;
+    this.canvasRenderer?.unmount();
+    this.closeVertexMenu();
     this.destroyHelperDom();
     this.disconnectEventHandlers();
     this.lease.releaseAll(this.leaseOwner);
     this.elementTable = {};
     this.activeControlPointId = null;
     this.startPoint = null;
+    this.ghostControlPoints = [];
   }
 
   protected disposeInternal() {

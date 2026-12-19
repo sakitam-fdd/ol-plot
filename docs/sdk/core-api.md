@@ -10,6 +10,8 @@ interface PlotOptions {
   zoomToExtent?: boolean
   pointTolerance?: number
   historyLimit?: number
+  editRenderer?: 'dom' | 'canvas'
+  controlPointStyle?: PlotControlPointStyle
 }
 ```
 
@@ -49,6 +51,29 @@ map.on('singleclick', (event) => {
 
 编辑器只暂停当前生效的 `DragPan`，退出后恢复它原来的 active 状态，不改变 Interaction 集合顺序。
 
+### 控制点双渲染模式（`'dom' | 'canvas'`）
+
+`plotEdit` 默认使用 `'dom'` 渲染模式以保持零回归；高顶点数标绘或移动端场景可切换为 `'canvas'` 模式（无 DOM 膨胀，与矢量图层同帧同步，且不进入 `map.getLayers()`、`forEachFeatureAtPixel` 或 `exportMap`）：
+
+```ts
+const plot = new Plot(map, {
+  editRenderer: 'canvas',
+  controlPointStyle: {
+    radius: 5,
+    hoverFill: '#1b9de8',
+    lockedFill: '#94a3b8',
+  },
+})
+
+// 也支持运行时动态切换与更新样式
+plot.plotEdit.controlPointRenderer = 'dom'
+plot.plotEdit.controlPointStyle = { radius: 6 }
+```
+
+- `PlotControlPointStyle` 支持覆盖 `radius`、`fill`、`stroke`、`strokeWidth`、`hoverFill`、`lockedFill`、`midpointRadius`、`midpointFill`、`midpointStroke`、`labelColor`、`labelBackground`、`labelFont`。
+- `'canvas'` 模式专注鼠标与触控交互，保留 `.ol-plot-vertex-menu` 按钮焦点；若业务需要逐顶点/中点 Tab 聚焦，继续使用 `'dom'` 模式。
+- 已知边界：在 `'canvas'` 模式下，位于 `PlotEdit` 激活之后才注册的宿主 `map.on('pointerdown')` 监听器不会收到命中控制点、中点或要素主体的按下事件；在 OpenLayers 10 以 `<canvas>` 直接作为地图 `target` 时，宿主直接截取该目标画布会包含非托管编辑控制点（`exportMap` 不受影响）。
+
 ## 序列化
 
 ```ts
@@ -68,10 +93,13 @@ import Plot, {
   Geometry,
   PlotDraw,
   PlotEdit,
-  PlotOptions,
   PlotTypes,
   PlotUtils,
-  StyleFactory
+  StyleFactory,
+  type PlotControlPointRenderer,
+  type PlotControlPointStyle,
+  type PlotEditOptions,
+  type PlotOptions
 } from 'ol-plot'
 ```
 

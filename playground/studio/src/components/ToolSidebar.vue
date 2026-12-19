@@ -42,6 +42,7 @@ const props = defineProps<{
     snapVertex: boolean;
     snapEdge: boolean;
     snapMidpoint: boolean;
+    editRenderer: 'canvas' | 'dom';
   };
   extParams: {
     sides: number;
@@ -246,8 +247,8 @@ function markerIcon(id: string) {
           </div>
 
           <!-- Drawing / Snap Options (Headless UI Switches) -->
-          <div class="rounded-lg border border-border bg-muted/30 p-2.5">
-            <div class="mb-2 text-[11px] font-semibold text-foreground">绘制与编辑辅助开关</div>
+          <div class="space-y-2.5 rounded-lg border border-border bg-muted/30 p-2.5">
+            <div class="text-[11px] font-semibold text-foreground">绘制与编辑辅助开关</div>
             <div class="grid grid-cols-2 gap-2">
               <div
                 v-for="item in toggleItems"
@@ -267,6 +268,30 @@ function markerIcon(id: string) {
                     :class="drawOptions[item.key] ? 'translate-x-3' : 'translate-x-0'"
                   />
                 </Switch>
+              </div>
+            </div>
+            <div class="flex items-center justify-between gap-2 rounded-md bg-background px-2 py-1.5 text-[11px]">
+              <span class="shrink-0 text-foreground">控制点渲染</span>
+              <div
+                class="grid grid-cols-2 gap-1 rounded-md bg-muted/60 p-0.5"
+                role="group"
+                aria-label="控制点渲染模式"
+              >
+                <button
+                  v-for="mode in (['canvas', 'dom'] as const)"
+                  :key="mode"
+                  type="button"
+                  class="rounded px-2 py-0.5 text-[11px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-1 disabled:cursor-not-allowed disabled:opacity-50"
+                  :class="
+                    drawOptions.editRenderer === mode
+                      ? 'bg-primary text-primary-foreground shadow-2xs'
+                      : 'text-muted-foreground hover:text-foreground'
+                  "
+                  :aria-pressed="drawOptions.editRenderer === mode"
+                  @click="drawOptions.editRenderer = mode"
+                >
+                  {{ mode === 'canvas' ? 'Canvas' : 'DOM' }}
+                </button>
               </div>
             </div>
           </div>

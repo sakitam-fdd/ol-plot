@@ -36,7 +36,10 @@ class olPlot extends Observable {
   constructor(map: Map, options: PlotOptions = {}) {
     super();
     this.plotDraw = new PlotDraw(map, options, this);
-    this.plotEdit = new PlotEdit(map, this);
+    this.plotEdit = new PlotEdit(map, this, {
+      controlPointRenderer: options.editRenderer,
+      controlPointStyle: options.controlPointStyle,
+    });
     this.plotUtils = new PlotUtils(map, options, this);
     this.store = new PlotStore(this, options.historyLimit);
     this.history = this.store.history;
@@ -92,6 +95,9 @@ export type {
   PlotGeometryContext,
   PlotShapeDefinition,
   PlotSnapOptions,
+  PlotControlPointRenderer,
+  PlotControlPointStyle,
+  PlotEditOptions,
   PlotOptions,
   PlotSerializedFeature,
   PlotScene,
