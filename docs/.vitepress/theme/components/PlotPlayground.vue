@@ -1,6 +1,7 @@
 <script setup lang="ts">
   import { computed, onBeforeUnmount, onMounted, reactive, ref, shallowRef } from 'vue';
   import { workbench } from '../../../../playground/single/src/workbench';
+  import ShapeIcon from './ShapeIcon.vue';
   import Feature from 'ol/Feature';
   import Map from 'ol/Map';
   import View from 'ol/View';
@@ -13,6 +14,14 @@
 
   type ToolItem = readonly [string, string, string?];
   type GeometryKind = 'point' | 'line' | 'area';
+  type FinishRule = 'auto-1' | 'auto-2' | 'auto-3' | 'auto-4' | 'dblclick' | 'drag';
+
+  interface ShapeGuide {
+    minPoints: number;
+    maxPoints?: number;
+    finishRule: FinishRule;
+    pointPrompts: string[];
+  }
 
   interface DemoStyle {
     fillColor: string;
@@ -27,8 +36,11 @@
   const actions = ref<HTMLElement>();
   let bench: ReturnType<typeof workbench> | undefined;
   let releaseShapes: (() => void) | undefined;
+  let removePointerListener: (() => void) | undefined;
   const plot = shallowRef<Plot>();
   const activeType = ref<string | null>(null);
+  const placedPoints = ref(0);
+  const isCoarsePointer = ref(false);
   const panelMode = ref<'tools' | 'style'>('tools');
   const selectedFeature = shallowRef<Feature | null>(null);
   const isEditing = ref(false);
@@ -112,6 +124,366 @@
     },
   ];
 
+  const SHAPE_GUIDES: Record<string, ShapeGuide> = {
+    [PlotTypes.POINT]: {
+      minPoints: 1,
+      maxPoints: 1,
+      finishRule: 'auto-1',
+      pointPrompts: ['第 1 步：单击地图落点，单击即自动完成'],
+    },
+    [PlotTypes.PENNANT]: {
+      minPoints: 1,
+      maxPoints: 1,
+      finishRule: 'auto-1',
+      pointPrompts: ['第 1 步：单击地图放置旗标点，单击即自动完成'],
+    },
+    [PlotTypes.POLYLINE]: {
+      minPoints: 2,
+      finishRule: 'dblclick',
+      pointPrompts: [
+        '第 1 步：单击确定折线起点',
+        '第 2 步：单击确定下一点（至少 2 点）',
+        '继续单击添加折点，双击或点“完成”结束',
+      ],
+    },
+    [PlotTypes.CURVE]: {
+      minPoints: 2,
+      finishRule: 'dblclick',
+      pointPrompts: [
+        '第 1 步：单击确定曲线起点',
+        '第 2 步：单击确定控制点（至少 2 点）',
+        '继续单击延伸曲线，双击或点“完成”结束',
+      ],
+    },
+    [PlotTypes.FREEHANDLINE]: {
+      minPoints: 2,
+      finishRule: 'drag',
+      pointPrompts: ['第 1 步：单击开始自由线轨迹', '移动指针描绘轨迹，再次单击即可结束'],
+    },
+    [PlotTypes.ARC]: {
+      minPoints: 3,
+      maxPoints: 3,
+      finishRule: 'auto-3',
+      pointPrompts: [
+        '第 1 步：单击确定圆弧起点',
+        '第 2 步：单击确定圆弧终点',
+        '第 3 步：单击确定弧上经过点（自动完成）',
+      ],
+    },
+    [PlotTypes.CIRCLE]: {
+      minPoints: 2,
+      maxPoints: 2,
+      finishRule: 'auto-2',
+      pointPrompts: ['第 1 步：单击确定圆心', '第 2 步：单击确定半径边界点（自动完成）'],
+    },
+    [PlotTypes.ELLIPSE]: {
+      minPoints: 2,
+      maxPoints: 2,
+      finishRule: 'auto-2',
+      pointPrompts: ['第 1 步：单击确定椭圆外接框角点 1', '第 2 步：单击确定对角点（自动完成）'],
+    },
+    [PlotTypes.RECTANGLE]: {
+      minPoints: 2,
+      maxPoints: 2,
+      finishRule: 'auto-2',
+      pointPrompts: ['第 1 步：单击确定矩形起点角', '第 2 步：单击确定对角点（自动完成）'],
+    },
+    [PlotTypes.RECTINCLINED1]: {
+      minPoints: 3,
+      maxPoints: 3,
+      finishRule: 'auto-3',
+      pointPrompts: [
+        '第 1 步：单击确定底边起点',
+        '第 2 步：单击确定底边终点（定方向与宽度）',
+        '第 3 步：单击确定高度点（自动完成）',
+      ],
+    },
+    [PlotTypes.RECTINCLINED2]: {
+      minPoints: 3,
+      maxPoints: 3,
+      finishRule: 'auto-3',
+      pointPrompts: [
+        '第 1 步：单击确定底边起点',
+        '第 2 步：单击确定底边终点',
+        '第 3 步：单击确定对角点（自动完成）',
+      ],
+    },
+    [PlotTypes.POLYGON]: {
+      minPoints: 3,
+      finishRule: 'dblclick',
+      pointPrompts: [
+        '第 1 步：单击确定多边形顶点 1',
+        '第 2 步：单击确定顶点 2',
+        '第 3 步：单击确定顶点 3（至少 3 点）',
+        '继续单击加点，点首点闭合或双击/点“完成”结束',
+      ],
+    },
+    [PlotTypes.FREE_POLYGON]: {
+      minPoints: 3,
+      finishRule: 'drag',
+      pointPrompts: ['第 1 步：单击开始自由面轮廓', '移动指针勾勒边界，再次单击自动闭合结束'],
+    },
+    [PlotTypes.LUNE]: {
+      minPoints: 3,
+      maxPoints: 3,
+      finishRule: 'auto-3',
+      pointPrompts: [
+        '第 1 步：单击确定弓形弦端点 1',
+        '第 2 步：单击确定弦端点 2',
+        '第 3 步：单击确定弧顶经过点（自动完成）',
+      ],
+    },
+    [PlotTypes.SECTOR]: {
+      minPoints: 3,
+      maxPoints: 3,
+      finishRule: 'auto-3',
+      pointPrompts: [
+        '第 1 步：单击确定扇形圆心',
+        '第 2 步：单击确定起始半径点',
+        '第 3 步：单击确定终止方向点（自动完成）',
+      ],
+    },
+    [PlotTypes.CLOSED_CURVE]: {
+      minPoints: 3,
+      finishRule: 'dblclick',
+      pointPrompts: [
+        '第 1 步：单击确定闭合曲面控制点 1',
+        '第 2 步：单击确定控制点 2',
+        '第 3 步：单击确定控制点 3（至少 3 点）',
+        '继续加点，双击或点“完成”平滑闭合',
+      ],
+    },
+    [PlotTypes.GATHERING_PLACE]: {
+      minPoints: 2,
+      maxPoints: 3,
+      finishRule: 'auto-3',
+      pointPrompts: [
+        '第 1 步：单击确定集结地起点',
+        '第 2 步：单击确定中段控制点（可完成或继续第 3 点）',
+        '第 3 步：单击确定第三控制点（自动完成）',
+      ],
+    },
+    [PlotTypes.STRAIGHT_ARROW]: {
+      minPoints: 2,
+      maxPoints: 2,
+      finishRule: 'auto-2',
+      pointPrompts: ['第 1 步：单击确定直箭头起点', '第 2 步：单击确定箭尖终点（自动完成）'],
+    },
+    [PlotTypes.FINE_ARROW]: {
+      minPoints: 2,
+      maxPoints: 2,
+      finishRule: 'auto-2',
+      pointPrompts: ['第 1 步：单击确定箭尾起点', '第 2 步：单击确定箭尖终点（自动完成）'],
+    },
+    [PlotTypes.ASSAULT_DIRECTION]: {
+      minPoints: 2,
+      maxPoints: 2,
+      finishRule: 'auto-2',
+      pointPrompts: ['第 1 步：单击确定突击起点', '第 2 步：单击确定突击指向终点（自动完成）'],
+    },
+    [PlotTypes.ATTACK_ARROW]: {
+      minPoints: 3,
+      finishRule: 'dblclick',
+      pointPrompts: [
+        '第 1 步：单击确定【箭尾左端点】',
+        '第 2 步：单击确定【箭尾右端点】（定箭尾宽）',
+        '第 3 步：沿进攻方向点击主轴点（至少 3 点）',
+        '继续沿进攻主轴点击，双击或点“完成”收尾',
+      ],
+    },
+    [PlotTypes.TAILED_ATTACK_ARROW]: {
+      minPoints: 3,
+      finishRule: 'dblclick',
+      pointPrompts: [
+        '第 1 步：单击确定【燕尾左端点】',
+        '第 2 步：单击确定【燕尾右端点】（定箭尾宽）',
+        '第 3 步：沿进攻方向点击主轴点（至少 3 点）',
+        '继续沿进攻主轴点击，双击或点“完成”收尾',
+      ],
+    },
+    [PlotTypes.SQUAD_COMBAT]: {
+      minPoints: 2,
+      finishRule: 'dblclick',
+      pointPrompts: [
+        '第 1 步：单击确定分队出发起点',
+        '第 2 步：沿行进方向点击下一点（至少 2 点）',
+        '继续沿行进主轴点击，双击或点“完成”结束',
+      ],
+    },
+    [PlotTypes.TAILED_SQUAD_COMBAT]: {
+      minPoints: 2,
+      finishRule: 'dblclick',
+      pointPrompts: [
+        '第 1 步：单击确定燕尾出发起点',
+        '第 2 步：沿行进方向点击下一点（至少 2 点）',
+        '继续沿行进主轴点击，双击或点“完成”结束',
+      ],
+    },
+    [PlotTypes.DOUBLE_ARROW]: {
+      minPoints: 3,
+      maxPoints: 4,
+      finishRule: 'auto-4',
+      pointPrompts: [
+        '第 1 步：单击确定【左箭尾角】',
+        '第 2 步：单击确定【右箭尾角】（定钳击基线）',
+        '第 3 步：单击确定【左钳尖】（可完成或继续第 4 点）',
+        '第 4 步：单击确定【右钳尖】（第 4 点自动完成）',
+      ],
+    },
+    [PlotTypes.RECTFLAG]: {
+      minPoints: 2,
+      maxPoints: 2,
+      finishRule: 'auto-2',
+      pointPrompts: ['第 1 步：单击确定旗杆顶部起点', '第 2 步：单击确定旗面对角点（自动完成）'],
+    },
+    [PlotTypes.TRIANGLEFLAG]: {
+      minPoints: 2,
+      maxPoints: 2,
+      finishRule: 'auto-2',
+      pointPrompts: ['第 1 步：单击确定旗杆顶部起点', '第 2 步：单击确定旗面对角点（自动完成）'],
+    },
+    [PlotTypes.CURVEFLAG]: {
+      minPoints: 2,
+      maxPoints: 2,
+      finishRule: 'auto-2',
+      pointPrompts: ['第 1 步：单击确定旗杆顶部起点', '第 2 步：单击确定旗面对角点（自动完成）'],
+    },
+    [PlotTypes.TEXTAREA]: {
+      minPoints: 2,
+      maxPoints: 2,
+      finishRule: 'drag',
+      pointPrompts: ['按住并拖拽框选文本区域，松开后即可输入文字'],
+    },
+    RegularPolygon: {
+      minPoints: 2,
+      maxPoints: 2,
+      finishRule: 'auto-2',
+      pointPrompts: ['第 1 步：单击确定正六边形中心', '第 2 步：单击确定外接顶点（自动完成）'],
+    },
+    RoundedRectangle: {
+      minPoints: 2,
+      maxPoints: 2,
+      finishRule: 'auto-2',
+      pointPrompts: ['第 1 步：单击确定圆角矩形角点 1', '第 2 步：单击确定对角点（自动完成）'],
+    },
+    Star: {
+      minPoints: 2,
+      maxPoints: 2,
+      finishRule: 'auto-2',
+      pointPrompts: ['第 1 步：单击确定星形中心', '第 2 步：单击确定外顶点（自动完成）'],
+    },
+    Annulus: {
+      minPoints: 2,
+      maxPoints: 2,
+      finishRule: 'auto-2',
+      pointPrompts: ['第 1 步：单击确定圆环圆心', '第 2 步：单击确定外半径点（自动完成）'],
+    },
+    AnnularSector: {
+      minPoints: 3,
+      maxPoints: 3,
+      finishRule: 'auto-3',
+      pointPrompts: [
+        '第 1 步：单击确定环形扇区圆心',
+        '第 2 步：单击确定起始外半径点',
+        '第 3 步：单击确定终止方向点（自动完成）',
+      ],
+    },
+    BezierCurve: {
+      minPoints: 3,
+      maxPoints: 4,
+      finishRule: 'auto-4',
+      pointPrompts: [
+        '第 1 步：单击确定贝塞尔起点',
+        '第 2 步：单击确定控制点 1',
+        '第 3 步：单击确定控制点 2（3 点可完成或继续第 4 点）',
+        '第 4 步：单击确定终点（第 4 点自动完成）',
+      ],
+    },
+    GreatCircle: {
+      minPoints: 2,
+      maxPoints: 2,
+      finishRule: 'auto-2',
+      pointPrompts: ['第 1 步：单击确定大圆航线起点', '第 2 步：单击确定大圆航线终点（自动完成）'],
+    },
+    MultiPolygon: {
+      minPoints: 3,
+      finishRule: 'dblclick',
+      pointPrompts: [
+        '第 1 步：单击确定首个面顶点 1',
+        '第 2 步：单击确定顶点 2',
+        '第 3 步：单击确定顶点 3（至少 3 点）',
+        '继续加点，双击或点“完成”结束；之后可追加部件或挖孔',
+      ],
+    },
+    MultiLineString: {
+      minPoints: 2,
+      finishRule: 'dblclick',
+      pointPrompts: [
+        '第 1 步：单击确定首条线起点',
+        '第 2 步：单击确定下一点（至少 2 点）',
+        '继续加点，双击或点“完成”结束；之后可追加部件',
+      ],
+    },
+    GridDiamond: {
+      minPoints: 2,
+      maxPoints: 2,
+      finishRule: 'auto-2',
+      pointPrompts: ['第 1 步：单击确定菱形中心', '第 2 步：单击确定顶点（自动完成）'],
+    },
+    GridPolyline: {
+      minPoints: 2,
+      finishRule: 'dblclick',
+      pointPrompts: [
+        '第 1 步：单击确定网格折线起点（自动对齐 100000 网格）',
+        '第 2 步：单击确定下一点（至少 2 点）',
+        '继续加点，双击或点“完成”结束',
+      ],
+    },
+    dimension: {
+      minPoints: 2,
+      finishRule: 'dblclick',
+      pointPrompts: [
+        '第 1 步：单击确定尺寸线起点',
+        '第 2 步：单击确定测量终点（至少 2 点）',
+        '继续加点或双击/点“完成”标注长度',
+      ],
+    },
+    hole: {
+      minPoints: 3,
+      finishRule: 'dblclick',
+      pointPrompts: [
+        '第 1 步：在所选多边形内部单击孔洞顶点 1',
+        '第 2 步：单击孔洞顶点 2',
+        '第 3 步：单击孔洞顶点 3（至少 3 点）',
+        '继续加点，双击或点“完成”挖出孔洞',
+      ],
+    },
+    part: {
+      minPoints: 2,
+      finishRule: 'dblclick',
+      pointPrompts: [
+        '第 1 步：单击确定追加部件起点',
+        '第 2 步：单击确定下一点',
+        '继续加点，双击或点“完成”合并到当前要素',
+      ],
+    },
+  };
+
+  const DEFAULT_GUIDE: ShapeGuide = {
+    minPoints: 2,
+    finishRule: 'dblclick',
+    pointPrompts: ['依次点击地图确认控制点，双击或点“完成”结束'],
+  };
+
+  const FINISH_RULE_LABELS: Record<FinishRule, string> = {
+    'auto-1': '单击即成',
+    'auto-2': '固定 2 点自动完成',
+    'auto-3': '固定 3 点自动完成',
+    'auto-4': '4 点自动完成',
+    dblclick: '多点双击 / 按钮结束',
+    drag: '自由拖绘',
+  };
+
   const tipByType = computed(() => {
     const mapTips = new Map<string, string>();
     for (const group of groups) {
@@ -124,6 +496,8 @@
 
   const activeLabel = computed(() => {
     if (activeType.value === 'GridDiamond') return '插件菱形';
+    if (activeType.value === 'GridPolyline') return '网格折线';
+    if (activeType.value === 'dimension') return '尺寸线';
     if (activeType.value === 'hole') return '多边形挖孔';
     if (activeType.value === 'part') return '追加部件';
     for (const group of groups) {
@@ -131,6 +505,40 @@
       if (item) return item[1];
     }
     return '未选择';
+  });
+
+  const activeGuide = computed<ShapeGuide>(() => {
+    if (!activeType.value) return DEFAULT_GUIDE;
+    return SHAPE_GUIDES[activeType.value] ?? DEFAULT_GUIDE;
+  });
+
+  const finishRuleLabel = computed(() => (activeType.value ? FINISH_RULE_LABELS[activeGuide.value.finishRule] : ''));
+
+  const pointCounterText = computed(() => {
+    if (!activeType.value) return '';
+    if (activeType.value === PlotTypes.TEXTAREA) return '框选区域';
+    const guide = activeGuide.value;
+    if (guide.maxPoints) {
+      return `已采点 ${placedPoints.value} / ${guide.maxPoints}`;
+    }
+    return `已采点 ${placedPoints.value}（≥ ${guide.minPoints} 点可完成）`;
+  });
+
+  const currentPointPrompt = computed(() => {
+    if (!activeType.value) return '';
+    const prompts = activeGuide.value.pointPrompts;
+    const idx = Math.min(placedPoints.value, prompts.length - 1);
+    return prompts[idx] ?? tipByType.value.get(activeType.value) ?? '依次点击地图确认控制点';
+  });
+
+  const canUndoPoint = computed(() => {
+    if (!activeType.value || activeType.value === PlotTypes.TEXTAREA) return false;
+    return placedPoints.value > 0;
+  });
+
+  const canFinishDrawing = computed(() => {
+    if (!activeType.value || activeType.value === PlotTypes.TEXTAREA) return false;
+    return placedPoints.value >= activeGuide.value.minPoints;
   });
 
   const selectedKind = computed<GeometryKind | null>(() => {
@@ -150,31 +558,65 @@
 
   const guideMeta = computed(() => {
     if (activeType.value) {
+      const gestureTip = isCoarsePointer.value
+        ? '可点“回退一点”撤回，达标后点“完成”收尾'
+        : '右键 / Backspace 撤点 · 双击 / Enter 结束 · Esc 取消';
       return {
         badge: `标绘中 · ${activeLabel.value}`,
         tone: 'info' as const,
-        hint:
-          tipByType.value.get(activeType.value) ??
-          '依次点击地图确认控制点，右键回退，双击或点击“完成”结束绘制',
+        primary: currentPointPrompt.value,
+        hint: gestureTip,
       };
     }
     if (isEditing.value || selectedFeature.value) {
       return {
-        badge: '编辑模式',
+        badge: isEditing.value ? '顶点编辑中' : '已选中图形',
         tone: 'success' as const,
-        hint: '拖拽主体或圆形顶点微调几何；方向键可微移，右侧可调配色，或使用工具区“挖孔 / 追加部件”',
+        primary: notice.value,
+        hint: isCoarsePointer.value
+          ? '拖动主体或控制点微调，点“+”插点，切换“样式”调配色'
+          : '拖顶点微调 · 点“+”插点 · 右键顶点删点 · 方向键微移 · 左侧“样式”可改色',
       };
     }
     return {
       badge: '待命就绪',
       tone: 'neutral' as const,
-      hint: '从左侧挑选内置或扩展符号，或直接单击地图已有图形编辑',
+      primary: notice.value,
+      hint: isCoarsePointer.value
+        ? '点上方符号开始标绘，或轻点地图已有图形微调'
+        : '从左侧挑选内置或扩展符号，或直接单击地图已有图形编辑',
     };
   });
 
+  function syncDrawProgress() {
+    placedPoints.value = plot.value?.plotDraw.points?.length ?? 0;
+  }
+
+  function undoDrawingPoint() {
+    if (!plot.value || !canUndoPoint.value) return;
+    plot.value.plotDraw.undo();
+    syncDrawProgress();
+  }
+
   function finishDrawing() {
-    if (!plot.value || !plot.value.plotDraw.isDrawing()) return;
+    if (!plot.value || !plot.value.plotDraw.isDrawing() || !canFinishDrawing.value) return;
     plot.value.plotDraw.finish();
+  }
+
+  function editFirstFeatureFromTour() {
+    if (!plot.value) return;
+    const candidate = selectedFeature.value ?? plot.value.store.getAll()[0] ?? null;
+    if (!candidate) {
+      activate(PlotTypes.POLYGON);
+      notice.value = '画布暂无图形，已为你激活多边形，绘制完成后即可进入顶点编辑';
+      return;
+    }
+    cancelDrawing();
+    selectFeature(candidate, false);
+    plot.value.plotEdit.activate(candidate);
+    isEditing.value = plot.value.plotEdit.activePlot === candidate;
+    showGuideTour.value = false;
+    notice.value = '已进入顶点编辑：拖控制点改形，点中点“+”插点，右键顶点可删除';
   }
 
   function exitEditing() {
@@ -288,9 +730,10 @@
       },
     });
     selectFeature(null, false);
+    placedPoints.value = 0;
     activeType.value = type;
     panelMode.value = 'tools';
-    notice.value = tipByType.value.get(type) ?? '在地图上依次点击控制点';
+    notice.value = SHAPE_GUIDES[type]?.pointPrompts[0] ?? tipByType.value.get(type) ?? '在地图上依次点击控制点';
   }
 
   function cancelDrawing() {
@@ -360,6 +803,7 @@
     });
     selectedFeature.value = null;
     activeType.value = null;
+    placedPoints.value = 0;
     isEditing.value = false;
     panelMode.value = 'tools';
     notice.value = `已恢复 ${snapshot.length} 个图形及其样式`;
@@ -375,6 +819,7 @@
     selectFeature(null, false);
     isEditing.value = false;
     activeType.value = null;
+    placedPoints.value = 0;
     notice.value = '画布已清空，可以开始新的标绘';
     updateCount();
   }
@@ -459,27 +904,42 @@
     releaseShapes = registerDrawingShapes(plotInstance.plotDraw.registry);
     map.value = mapInstance;
     plot.value = plotInstance;
+    if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+      const media = window.matchMedia('(pointer: coarse)');
+      const updatePointer = () => {
+        isCoarsePointer.value = media.matches;
+      };
+      updatePointer();
+      if (typeof media.addEventListener === 'function') {
+        media.addEventListener('change', updatePointer);
+        removePointerListener = () => media.removeEventListener('change', updatePointer);
+      } else if (typeof media.addListener === 'function') {
+        media.addListener(updatePointer);
+        removePointerListener = () => media.removeListener(updatePointer);
+      }
+    }
     bench = workbench(mapInstance, plotInstance, actions.value!, () => {
       selectFeature(null);
       updateCount();
     }, () => selectedFeature.value, (diamond) => {
+      placedPoints.value = 0;
       if (diamond === 'dimension') {
-        activeType.value = PlotTypes.POLYLINE;
-        notice.value = '尺寸线，双击结束，按地图单位标注长度';
+        activeType.value = 'dimension';
+        notice.value = SHAPE_GUIDES.dimension.pointPrompts[0];
         return;
       }
       if (diamond === 'hole') {
         activeType.value = 'hole';
-        notice.value = '在所选多边形内部绘制孔洞，双击结束';
+        notice.value = SHAPE_GUIDES.hole.pointPrompts[0];
         return;
       }
       if (diamond === 'part') {
         activeType.value = 'part';
-        notice.value = '继续绘制新部件以合并到当前要素，双击结束';
+        notice.value = SHAPE_GUIDES.part.pointPrompts[0];
         return;
       }
-      activeType.value = diamond?'GridDiamond':PlotTypes.POLYLINE;
-      notice.value = diamond?'插件菱形，依次选择中心和顶点':'网格折线按 100000 地图单位取整，双击结束';
+      activeType.value = diamond ? 'GridDiamond' : 'GridPolyline';
+      notice.value = diamond ? SHAPE_GUIDES.GridDiamond.pointPrompts[0] : SHAPE_GUIDES.GridPolyline.pointPrompts[0];
     });
 
     try {
@@ -490,14 +950,19 @@
       savedScene = [];
     }
 
+    plotInstance.plotDraw.on('drawStart', syncDrawProgress);
+    plotInstance.plotDraw.on('drawChange', syncDrawProgress);
+
     plotInstance.plotDraw.on('drawCancel', () => {
       activeType.value = null;
+      placedPoints.value = 0;
       notice.value = '已取消当前绘制，地图交互已恢复';
     });
 
     plotInstance.plotDraw.on('drawEnd', (event) => {
       activeType.value = null;
-      notice.value = '绘制完成。点击图形可拖动或调整控制点';
+      placedPoints.value = 0;
+      notice.value = '绘制完成。拖动顶点可微调，点中点“+”插点，右键顶点删除';
       if (event.feature instanceof Feature) {
         selectFeature(event.feature);
         plotInstance.plotEdit.activate(event.feature);
@@ -533,6 +998,7 @@
   });
 
   onBeforeUnmount(() => {
+    removePointerListener?.();
     bench?.destroy();
     releaseShapes?.();
     plot.value?.destroy();
@@ -572,15 +1038,17 @@
         <div v-for="group in groups" :key="group.label" class="tool-group">
           <p>{{ group.label }}</p>
           <button
-            v-for="([type, label], index) in group.items"
+            v-for="[type, label] in group.items"
             :key="type"
             type="button"
             :class="{ active: activeType === type }"
             :aria-pressed="activeType === type"
             @click="activate(type)"
           >
-            <span class="tool-glyph">{{ String(index + 1).padStart(2, '0') }}</span>
-            {{ label }}
+            <span class="tool-glyph" aria-hidden="true">
+              <ShapeIcon :type="type" :size="18" />
+            </span>
+            <span class="tool-label">{{ label }}</span>
           </button>
         </div>
       </div>
@@ -609,12 +1077,17 @@
           <fieldset v-if="selectedKind !== 'line'" class="style-group">
             <legend>填充</legend>
             <label class="color-field">
-              <span>填充颜色</span>
-              <input v-model="styleState.fillColor" type="color" @input="applyStyle" />
-              <code>{{ styleState.fillColor }}</code>
+              <span class="field-label">填充颜色</span>
+              <span class="color-row">
+                <input v-model="styleState.fillColor" type="color" @input="applyStyle" />
+                <code class="color-hex">{{ styleState.fillColor.toUpperCase() }}</code>
+              </span>
             </label>
             <label class="range-field">
-              <span>透明度 <output>{{ Math.round(styleState.fillOpacity * 100) }}%</output></span>
+              <span class="range-head">
+                <span class="field-label">透明度</span>
+                <output>{{ Math.round(styleState.fillOpacity * 100) }}%</output>
+              </span>
               <input
                 v-model.number="styleState.fillOpacity"
                 type="range"
@@ -629,12 +1102,17 @@
           <fieldset class="style-group">
             <legend>{{ selectedKind === 'line' ? '线条' : '边框' }}</legend>
             <label class="color-field">
-              <span>{{ selectedKind === 'line' ? '线颜色' : '边框颜色' }}</span>
-              <input v-model="styleState.strokeColor" type="color" @input="applyStyle" />
-              <code>{{ styleState.strokeColor }}</code>
+              <span class="field-label">{{ selectedKind === 'line' ? '线颜色' : '边框颜色' }}</span>
+              <span class="color-row">
+                <input v-model="styleState.strokeColor" type="color" @input="applyStyle" />
+                <code class="color-hex">{{ styleState.strokeColor.toUpperCase() }}</code>
+              </span>
             </label>
             <label class="range-field">
-              <span>{{ selectedKind === 'line' ? '线宽' : '边框宽度' }} <output>{{ styleState.strokeWidth }} px</output></span>
+              <span class="range-head">
+                <span class="field-label">{{ selectedKind === 'line' ? '线宽' : '边框宽度' }}</span>
+                <output>{{ styleState.strokeWidth }} px</output>
+              </span>
               <input
                 v-model.number="styleState.strokeWidth"
                 type="range"
@@ -649,7 +1127,10 @@
           <fieldset v-if="selectedKind === 'point'" class="style-group">
             <legend>点符号</legend>
             <label class="range-field">
-              <span>点大小 <output>{{ styleState.pointSize }} px</output></span>
+              <span class="range-head">
+                <span class="field-label">点大小</span>
+                <output>{{ styleState.pointSize }} px</output>
+              </span>
               <input
                 v-model.number="styleState.pointSize"
                 type="range"
@@ -698,46 +1179,99 @@
           </div>
           <div class="guide-tour-grid">
             <div class="guide-step">
-              <strong>1. 标绘符号</strong>
-              <span>选择左侧 29 种内置符号或 9 项扩展/多部件图形在地图上打点。</span>
+              <strong>1. 标绘符号与落点</strong>
+              <span>固定点图形（如圆、旗标、双箭头）落满自动完成；进攻箭头先点左右箭尾再沿主轴落点。</span>
+              <div class="guide-step-actions">
+                <button
+                  type="button"
+                  class="guide-btn primary"
+                  @click="
+                    activate(PlotTypes.ATTACK_ARROW);
+                    showGuideTour = false;
+                  "
+                >
+                  试画进攻箭头
+                </button>
+                <button
+                  type="button"
+                  class="guide-btn"
+                  @click="
+                    activate(PlotTypes.CIRCLE);
+                    showGuideTour = false;
+                  "
+                >
+                  试画圆
+                </button>
+              </div>
             </div>
             <div class="guide-step">
-              <strong>2. 微调与样式</strong>
-              <span>单击图形开启顶点吸附与手柄，可在“样式”面板更改配色和线宽。</span>
+              <strong>2. 顶点编辑与增删</strong>
+              <span>单击图形进入顶点编辑：拖控制点改形，点边中点“+”插入顶点，右键顶点弹出删除菜单。</span>
+              <div class="guide-step-actions">
+                <button type="button" class="guide-btn" @click="editFirstFeatureFromTour">编辑当前图形</button>
+              </div>
             </div>
             <div class="guide-step">
-              <strong>3. 工作台高阶编辑</strong>
-              <span>支持框选旋转缩放、多边形挖孔、追加部件与面布尔运算。</span>
+              <strong>3. 样式与旋转缩放</strong>
+              <span>在“样式”面板调色与线宽，或使用左侧工作台“框选”进行整体旋转、缩放、挖孔与布尔运算。</span>
+              <div class="guide-step-actions">
+                <button
+                  type="button"
+                  class="guide-btn"
+                  @click="
+                    panelMode = 'style';
+                    showGuideTour = false;
+                  "
+                >
+                  打开样式
+                </button>
+              </div>
             </div>
             <div class="guide-step">
-              <strong>4. 序列化与出图</strong>
-              <span>支持场景保存/恢复、JSON 复制，以及高清 PNG 导出。</span>
+              <strong>4. 保存恢复与导出</strong>
+              <span>一键保存本地场景快照，清空后完整还原几何与样式，支持复制 JSON 与高清 PNG 导出。</span>
+              <div class="guide-step-actions">
+                <button type="button" class="guide-btn" @click="saveScene">保存当前快照</button>
+              </div>
             </div>
           </div>
-          <div class="guide-tour-actions">
-            <button type="button" class="guide-btn primary" @click="activate(PlotTypes.ATTACK_ARROW)">
-              画进攻箭头
-            </button>
-            <button type="button" class="guide-btn" @click="panelMode = 'style'">打开样式</button>
+          <div class="guide-cheatsheet" aria-label="快捷键与手势速查">
+            <span><strong>绘制</strong>：<kbd>右键</kbd>/<kbd>Backspace</kbd> 撤点 · <kbd>双击</kbd>/<kbd>Enter</kbd> 结束 · <kbd>Esc</kbd> 取消</span>
+            <span><strong>编辑</strong>：拖顶点改形 · 中点 <kbd>+</kbd> 插点 · 右键顶点删点 · 方向键微移</span>
+            <span><strong>通用</strong>：<kbd>Ctrl/⌘+Z</kbd>/<kbd>Y</kbd> 撤销重做 · <kbd>Ctrl/⌘+C</kbd>/<kbd>V</kbd>/<kbd>D</kbd> 复制粘贴</span>
           </div>
         </div>
 
         <div class="guide-strip" aria-label="操作引导提示条">
           <div class="guide-main">
-            <span class="guide-pill" :data-tone="guideMeta.tone">{{ guideMeta.badge }}</span>
+            <div class="guide-badges">
+              <span class="guide-pill" :data-tone="guideMeta.tone">{{ guideMeta.badge }}</span>
+              <span v-if="activeType && finishRuleLabel" class="guide-meta-chip">{{ finishRuleLabel }}</span>
+              <span v-if="activeType && pointCounterText" class="guide-meta-chip counter">{{ pointCounterText }}</span>
+            </div>
             <div class="guide-copy" role="status" aria-live="polite">
-              <strong class="guide-notice">{{ notice }}</strong>
+              <strong class="guide-notice">{{ guideMeta.primary }}</strong>
               <span class="guide-hint">{{ guideMeta.hint }}</span>
             </div>
           </div>
           <div class="guide-actions">
-            <span v-if="activeType" class="guide-kbds">
-              <kbd>右键</kbd> 撤回 · <kbd>双击</kbd> 结束 · <kbd>Esc</kbd> 取消
+            <span v-if="activeType && !isCoarsePointer" class="guide-kbds">
+              <kbd>右键</kbd> 撤点 · <kbd>双击</kbd> 结束 · <kbd>Esc</kbd> 取消
             </span>
             <button
               v-if="activeType"
               type="button"
+              class="guide-btn"
+              :disabled="!canUndoPoint"
+              @click="undoDrawingPoint"
+            >
+              回退一点
+            </button>
+            <button
+              v-if="activeType"
+              type="button"
               class="guide-btn primary"
+              :disabled="!canFinishDrawing"
               @click="finishDrawing"
             >
               完成
@@ -927,9 +1461,12 @@
     text-transform: none;
   }
   .style-group {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
     min-width: 0;
-    margin: 0 0 10px;
-    padding: 13px 12px 14px;
+    margin: 0 0 12px;
+    padding: 12px;
     border: 1px solid var(--vp-c-divider);
     border-radius: 14px;
     background: color-mix(in srgb, var(--vp-c-bg) 78%, transparent);
@@ -943,46 +1480,68 @@
     text-transform: uppercase;
   }
   .style-group label {
-    display: grid;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    min-width: 0;
     color: var(--vp-c-text-2);
     font-size: 12px;
-    font-weight: 650;
+    font-weight: 600;
+    line-height: 1.25;
   }
-  .style-group label + label {
-    margin-top: 14px;
+  .field-label {
+    color: var(--vp-c-text-2);
+    font-size: 12px;
+    font-weight: 600;
+    line-height: 1.25;
   }
-  .color-field {
-    grid-template-columns: minmax(0, 1fr) 32px auto;
+  .color-row {
+    display: flex;
     align-items: center;
     gap: 8px;
+    min-width: 0;
   }
-  .color-field input {
-    width: 32px;
-    height: 28px;
+  .color-field input[type='color'] {
+    flex: none;
+    width: 36px;
+    height: 32px;
     padding: 2px;
     border: 1px solid var(--vp-c-divider);
     border-radius: 8px;
     background: var(--vp-c-bg);
     cursor: pointer;
   }
-  .color-field code {
-    padding: 2px 0;
-    background: none;
-    color: var(--vp-c-text-3);
-    font-size: 10px;
+  .color-hex {
+    flex: 1;
+    display: inline-flex;
+    align-items: center;
+    min-width: 0;
+    height: 32px;
+    padding: 0 10px;
+    border: 1px solid var(--vp-c-divider);
+    border-radius: 8px;
+    background: var(--vp-c-bg);
+    color: var(--vp-c-text-1);
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 12px;
+    line-height: 1;
   }
-  .range-field span {
+  .range-head {
     display: flex;
+    align-items: center;
     justify-content: space-between;
-    margin-bottom: 7px;
+    gap: 8px;
   }
   .range-field output {
     color: var(--vp-c-brand-1);
-    font-family: ui-monospace, monospace;
-    font-size: 10px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 11px;
+    font-weight: 650;
   }
-  .range-field input {
+  .range-field input[type='range'] {
     width: 100%;
+    height: 20px;
+    margin: 0;
     accent-color: var(--vp-c-brand-1);
     cursor: pointer;
   }
@@ -1075,11 +1634,25 @@
     box-shadow: 0 8px 20px rgba(99, 91, 255, 0.26);
   }
   .tool-glyph {
-    width: 30px;
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    width: 22px;
+    height: 22px;
+    margin-right: 8px;
     color: currentColor;
-    font-family: ui-monospace, monospace;
-    font-size: 10px;
-    opacity: 0.62;
+    opacity: 0.86;
+  }
+  .tool-group button:hover .tool-glyph,
+  .tool-group button.active .tool-glyph {
+    opacity: 1;
+  }
+  .tool-label {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   .panel-actions {
@@ -1183,7 +1756,10 @@
     gap: 8px;
   }
   .guide-step {
-    padding: 8px 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 9px 10px;
     border: 1px solid var(--vp-c-divider);
     border-radius: 8px;
     background: var(--vp-c-bg-soft);
@@ -1192,16 +1768,35 @@
   }
   .guide-step strong {
     display: block;
-    margin-bottom: 2px;
     color: var(--vp-c-text-1);
   }
   .guide-step span {
+    flex: 1;
     color: var(--vp-c-text-2);
   }
-  .guide-tour-actions {
+  .guide-step-actions {
     display: flex;
-    gap: 8px;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-top: 2px;
+  }
+  .guide-cheatsheet {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px 14px;
     margin-top: 8px;
+    padding-top: 8px;
+    border-top: 1px dashed var(--vp-c-divider);
+    color: var(--vp-c-text-2);
+    font-size: 11px;
+    line-height: 1.5;
+  }
+  .guide-cheatsheet kbd {
+    padding: 1px 4px;
+    border: 1px solid var(--vp-c-divider);
+    border-radius: 4px;
+    background: var(--vp-c-bg-soft);
+    font-size: 10px;
   }
   .guide-strip {
     pointer-events: auto;
@@ -1221,9 +1816,32 @@
   .guide-main {
     display: flex;
     flex: 1 1 260px;
+    flex-wrap: wrap;
     align-items: center;
-    gap: 10px;
+    gap: 6px 10px;
     min-width: 0;
+  }
+  .guide-badges {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+  }
+  .guide-meta-chip {
+    flex: none;
+    padding: 2px 7px;
+    border: 1px solid var(--vp-c-divider);
+    border-radius: 999px;
+    background: var(--vp-c-bg-soft);
+    color: var(--vp-c-text-2);
+    font-size: 10px;
+    font-weight: 600;
+    white-space: nowrap;
+  }
+  .guide-meta-chip.counter {
+    border-color: color-mix(in srgb, var(--vp-c-brand-1) 30%, var(--vp-c-divider));
+    color: var(--vp-c-brand-1);
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   }
   .guide-pill {
     flex: none;
@@ -1286,19 +1904,23 @@
     font-size: 10px;
   }
   .guide-btn {
-    min-height: 26px;
-    padding: 3px 9px;
+    min-height: 28px;
+    padding: 4px 10px;
     border: 1px solid var(--vp-c-divider);
     border-radius: 7px;
     background: var(--vp-c-bg-soft);
     color: var(--vp-c-text-1);
     font-size: 11px;
-    font-weight: 500;
+    font-weight: 600;
     cursor: pointer;
-    transition: background-color 0.15s ease, border-color 0.15s ease;
+    transition: background-color 0.15s ease, border-color 0.15s ease, opacity 0.15s ease;
   }
-  .guide-btn:hover {
+  .guide-btn:hover:not(:disabled) {
     border-color: var(--vp-c-brand-1);
+  }
+  .guide-btn:disabled {
+    opacity: 0.42;
+    cursor: not-allowed;
   }
   .guide-btn:focus-visible {
     outline: 2px solid var(--vp-c-brand-1);
@@ -1376,7 +1998,9 @@
       padding: 0 12px;
     }
     .tool-glyph {
-      width: 24px;
+      width: 20px;
+      height: 20px;
+      margin-right: 6px;
     }
     .style-editor {
       max-height: none;
@@ -1401,21 +2025,41 @@
       padding: 6px 8px;
     }
     .guide-dock {
-      right: 10px;
-      bottom: 24px;
-      left: 10px;
+      right: 8px;
+      bottom: 12px;
+      left: 8px;
     }
     .guide-kbds {
       display: none;
     }
     .guide-strip {
-      padding: 8px 10px;
+      gap: 6px 8px;
+      padding: 7px 9px;
     }
+    .guide-main {
+      flex: 1 1 100%;
+      gap: 4px 6px;
+    }
+    .guide-copy {
+      width: 100%;
+    }
+    .guide-notice,
     .guide-hint {
-      display: none;
+      white-space: normal;
+      overflow: visible;
+      text-overflow: unset;
+      overflow-wrap: break-word;
+    }
+    .guide-actions {
+      width: 100%;
+      justify-content: flex-end;
+    }
+    .guide-btn {
+      min-height: 32px;
+      padding: 4px 10px;
     }
     .guide-tour {
-      max-height: 220px;
+      max-height: 230px;
       overflow-y: auto;
     }
     .guide-tour-grid {

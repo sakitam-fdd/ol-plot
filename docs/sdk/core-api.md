@@ -12,6 +12,7 @@ interface PlotOptions {
   historyLimit?: number
   editRenderer?: 'dom' | 'canvas'
   controlPointStyle?: PlotControlPointStyle
+  wrapX?: boolean
 }
 ```
 
@@ -19,11 +20,14 @@ interface PlotOptions {
 
 | 模块 | 职责 | 常用方法 |
 | --- | --- | --- |
-| `plotDraw` | 创建标绘几何 | `activate`、`deactivate`、`isDrawing` |
-| `plotEdit` | 移动要素与控制点 | `activate`、`deactivate` |
+| `plotDraw` | 创建标绘几何 | `activate`、`deactivate`、`isDrawing`、`canFinish`、`canUndo`、`canRedo` |
+| `plotEdit` | 移动要素与控制点 | `activate`、`deactivate`、`rotate`、`scale`、`insertVertex`、`removeVertex` |
 | `plotUtils` | 样式、序列化与恢复 | `getFeatures`、`addFeatures`、`removeAllFeatures` |
-| `store` | 矢量要素查询与操作 | `get`、`update`、`remove`、`copy` |
+| `store` | 矢量要素查询与操作 | `get`、`update`、`changeType`、`remove`、`copy` |
 | `history` | 可选操作历史 | `transaction`、`undo`、`redo` |
+| `registry` | 图形、行为与输入模式注册表（与 `plotDraw.registry` 相同） | `register`、`registerBehavior`、`registerMode`、`get`、`list` |
+
+- `wrapX` 默认为 `false` 以保持向后兼容；设为 `true` 时，正式矢量层与绘制草稿层同步开启跨日界线环绕显示。
 
 ## 绘制
 
@@ -95,13 +99,26 @@ import Plot, {
   PlotEdit,
   PlotTypes,
   PlotUtils,
+  ShapeRegistry,
   StyleFactory,
+  getPlotType,
+  getPlotParams,
+  patchPlotParams,
   type PlotControlPointRenderer,
   type PlotControlPointStyle,
   type PlotEditOptions,
-  type PlotOptions
+  type PlotOptions,
 } from 'ol-plot'
 ```
+
+### 扩展参数读写助手
+
+| 命名导出 | 签名 | 说明 |
+| --- | --- | --- |
+| `ShapeRegistry` | `class ShapeRegistry` | 图形、输入行为与绘制模式注册表类；每个实例可直接通过 `plot.registry` 访问 |
+| `getPlotType` | `getPlotType(feature: Feature): string \| undefined` | 读取要素当前的标绘类型标识 |
+| `getPlotParams` | `getPlotParams<T>(feature: Feature, defaults?: Partial<T>): T` | 读取要素最新 `params` 并与默认值浅合并；在 `StyleFunction` 中调用可彻底避免闭包捕获旧参数 |
+| `patchPlotParams` | `patchPlotParams<T>(plot, idOrFeature, patch: Partial<T>, options?: { mergeMs?: number }): boolean` | 增量合并受管图形 `params`、同步几何与重绘并纳入撤销历史；传入 `mergeMs` 可在滑块/取色器连续拖动时合并撤销步 |
 
 ## 绘制会话
 
@@ -119,10 +136,10 @@ draw.activate(PlotTypes.POLYGON, {
 ```
 
 - 地图容器添加 `tabindex="0"`，聚焦后按 Enter 完成、Backspace 撤点、Esc 取消。输入框中保留原生键盘行为。
-- `finish()` 只提交确认点，失败返回 false。草稿的 `undo()`、`redo()` 与已完成操作历史分开。`cancel()` 触发 `drawCancel`，`deactivate()` 静默退出。
+- `finish()` 只提交确认点，失败返回 `false`。可通过 `plotDraw.canFinish()`、`plotDraw.canUndo()`、`plotDraw.canRedo()` 查询当前草稿会话按钮可用态（适合驱动触屏“回退一点 / 完成绘制”按钮的 `:disabled` 状态）。草稿的 `undo()`、`redo()` 与已完成操作历史分开。`cancel()` 触发 `drawCancel`，`deactivate()` 静默退出。
 - `style` 在 `drawStart` 前应用。可在 `snap.sources` 指定业务 VectorSource 数组，默认使用正式绘制层。吸附优先于 `angleStep`（度）。
 - `axis` 按屏幕水平或垂直对齐上一个点，`extension` 沿最后一段前向延长，`intersection` 计算局部线段交点。三项默认关闭。依次检查闭合、顶点与中点、交点、边、轴线与延长线。交点最多使用容差范围内包围盒相交的前 64 条候选线段，密集场景可能跳过部分交点。
-- 矩形、圆、椭圆、自由线和自由面可用 `drawMethod: 'drag'`。多指或指针取消会丢弃正在拖绘的草稿。
+- `drawMethod: 'drag'` 支持任意固定 2 点图形（含内置矩形/圆/椭圆/箭头/旗标、扩展 `RegularPolygon`/`Star` 及自定义 `maxPoints === 2` 图形）以及 `FreeHandLine` / `FreePolygon`。自由手绘提交时默认执行像素容差道格拉斯-普克抽稀（可通过 `simplifyTolerancePx` 调整），防止产生数百个冗余控制点。多指或指针取消会丢弃正在拖绘的草稿。
 - 在宿主的 `singleclick` 回调中使用上面编辑示例的 `shouldIgnoreMapEvent`。它检查原始事件对象，需传入未复制的地图事件。
 
 ## 注册与精确绘制
@@ -163,9 +180,12 @@ const removeMode = registry.registerMode('twoClicks', ({ map, add }) => {
 plot.plotDraw.activate('Triangle', { mode: 'twoClicks', behaviors: ['grid'] })
 ```
 
-`registry.register` 同时支持 `Point`（`minPoints >= 1`）、`LineString` 与 `Polygon`，可通过 `registry.get(type)` 与 `registry.list()` 读取元信息，并在 `capabilities` 中限制拖动、旋转、缩放、控制点增删或复合部件操作。注册只影响当前实例。自定义模式返回释放函数，负责解除自己的监听。工具停用并且不再需要恢复这些图形后，可调用各注册函数返回的注销方法。
+`registry.register` 同时支持 `Point`（`minPoints >= 1`）、`LineString` 与 `Polygon`，可通过 `registry.get(type)` 与 `registry.list()` 读取元信息，并在 `capabilities` 中限制拖动、旋转、缩放、控制点增删或复合部件操作。注册只影响当前实例。自定义模式返回释放函数，负责解除自己的监听。工具停用并且不再需要恢复这些图形后，可调用各注册函数返回的注销方法。详见[自定义扩展开发指南](/guide/extensibility)。
 
-- **`capabilities.compound` 单部件保护**：默认为允许以兼容普通线/面；声明 `compound: false` 后，`plot.plotDraw.appendPart(feature)` 与 `plot.plotDraw.drawHole(feature)` 会直接返回 `false`，不修改原要素的 `plotType`、几何或 `params`。
+- **版本迁移与顶点同步钩子**：`PlotShapeDefinition` 支持可选字段：
+  - `version?: number` 与 `migrate?: (params, fromVersion) => Record<string, unknown>`：在反序列化恢复旧版本快照时按版本号自动迁移 `params`。
+  - `onVertexSplice?: (op: 'insert' | 'remove', index, point, params) => Record<string, unknown> | void`：当用户在 `PlotEdit` 中插入或删除控制点时同步更新与顶点索引绑定的扩展参数。
+- **`capabilities.compound` 单部件保护与自定义复合保留**：声明 `compound: false` 后，`plot.plotDraw.appendPart(feature)` 与 `plot.plotDraw.drawHole(feature)` 会直接返回 `false`；显式声明 `compound: true` 的自定义图形在挖洞或多部件追加后会保留自身 `plotType`、`params` 与 `managedStyle`，且编辑中点按环边界隔离。
 - **`params` 单一数据源与托管样式保护**：通过 `registry.register({ style })` 声明样式工厂（含 `StyleFunction` 或自定义 `Style.renderer`）的扩展图形默认进入托管样式态（`managedStyle`，向后兼容 `markerManagedStyle`）：
   - `params` 作为要素、几何、撤销快照、复制与序列化的单一数据源。`plot.store.update(id, { params })` 会同步更新要素与几何参数、按需重算几何并纳入 `history.undo()` / `redo()`；`getFeatures()` / `exportScene()` 自动跳过不可序列化的 `getStyleCode()`，恢复时经 `registry.resolveStyle()` 重建托管样式。
   - `plot.store.setStyle(feature, style)` 遇到托管样式要素时返回 `false` 拒绝静默覆写；绘制初始化时显式传入 `plotParams.style` 仍作为非托管静态样式放行。
@@ -204,9 +224,13 @@ if (feature) {
 }
 ```
 
-顶点增删适用于普通折线、多边形、曲线和闭合曲线。`getBounds()` 返回几何范围。旋转使用角度，正值逆时针，旋转与缩放默认围绕范围中心。轴对齐矩形和椭圆不支持旋转。
+顶点增删适用于普通折线、多边形、曲线和闭合曲线（以及声明 `editableVertices: true` 的自定义图形）。`getBounds()` 返回几何范围。旋转使用角度，正值逆时针，旋转与缩放默认围绕范围中心。`RectFlag` / `TriangleFlag` / `CurveFlag`、`RectAngle`、`Ellipse`、`RoundedRectangle` 均通过局部正交基支持任意角度刚体旋转；圆、星形、圆环、扇形、圆弧与弓形等标量半径图形仅允许等比缩放。
 
-`store.getByExtent(extent)` 和 `store.select(features)` 分别查询范围和设置选择集合，`getSelected()` 读取集合。它与单图形控制点编辑独立。锁定后可用 `store.update(id, { locked: false })` 解锁。`store.remove(id)` 单删。监听 `store.on('change', ...)` 读取 action、ids 和 feature。
+`store.getByExtent(extent)` 和 `store.select(features)` 分别查询范围和设置选择集合，`getSelected()` 读取集合。它与单图形控制点编辑独立。锁定后可用 `store.update(id, { locked: false })` 解锁。`store.remove(id)` 单删。
+
+- **`store.update(id, patch, mergeMs?)`**：更新要素属性、`params` 或 `annotation`；传入正数 `mergeMs`（如 `300`）时，同一要素在时间窗口内的连续属性修改会合并为单条撤销记录，避免拖动滑块刷爆 `PlotHistory`。
+- **`store.changeType(id, nextType, paramPatch?)`**：在同构图形类型间原地原子切换（如 `Polyline` ↔ `Curve`、`ColdFront` ↔ `WarmFront`），复用既有控制点、按需合并 `paramPatch` 并支持单步 `undo()` / `redo()`。
+- **强类型事件监听**：`store.on('change', listener)` 与 `store.on('selectionChange', listener)` 提供完整 TypeScript 重载，直接推导 `action`、`ids`、`feature` 与 `features`。
 
 历史默认关闭，设置正整数 `historyLimit` 后启用。同步事务合并操作，`undo()`、`redo()` 保留 Feature 引用。历史覆盖 SDK 的矢量增删、编辑、store 更新和文本框创建、关闭、失焦提交、移动及调整大小。文本恢复会重建 Overlay，请按 ID 重新获取。样式替换在 feature.setStyle 前后分别调用 plot.store.begin(feature) 和 plot.store.commit(feature)。直接修改样式对象内部值、任意外部 DOM 操作和异步事务未跟踪。
 
@@ -215,13 +239,15 @@ if (feature) {
 ```ts
 const scene = plot.exportScene(['name', 'group', 'locked'])
 const geojson = plot.exportGeoJSON(['name'])
+const metaGeoJSON = plot.exportGeoJSON(['name'], { preservePlotMeta: true })
 plot.plotUtils.removeAllFeatures()
 plot.importScene(JSON.parse(JSON.stringify(scene)))
+plot.importGeoJSON(metaGeoJSON, { preservePlotMeta: true })
 ```
 
-`importScene` 追加版本 1 快照，接受原 `getFeatures()` 数组。旧数组按当前地图投影解释。新快照记录投影、ID、控制点、图形参数和静态样式，默认业务字段为 group 与 locked。跨投影时转换控制点再生成几何。重复 ID 会拒绝导入。请用独立 layerName 管理不同矢量集合。静态样式支持 Style 和 Style 数组，动态样式函数需要应用重新绑定。
+`importScene` 追加版本 1 快照，接受原 `getFeatures()` 数组。旧数组按当前地图投影解释。新快照记录投影、ID、控制点、图形参数和静态样式，默认业务字段为 `group` 与 `locked`。跨投影时转换控制点再生成几何。重复 ID 会拒绝导入。请用独立 `layerName` 管理不同矢量集合。静态样式支持 `Style` 和 `Style` 数组，动态样式函数需要应用重新绑定。`PlotUtils.getFeatures()` 同时将非保留顶层自定义属性写入 `properties.attributes`，并在 `addFeatures()` 时完整恢复。
 
-`importGeoJSON` 接受 EPSG:4326 FeatureCollection，支持 Point、LineString、Polygon（含孔）、MultiLineString 和 MultiPolygon。GeoJSON 交换保留最终形状与业务字段，普通文本框转为带 label 的点。继续编辑参数化图形时请使用场景快照。
+`importGeoJSON` 接受 `EPSG:4326` FeatureCollection，支持 `Point`、`LineString`、`Polygon`（含孔）、`MultiLineString` 和 `MultiPolygon`。默认模式仅交换最终几何与业务字段，普通文本框转为带 `label` 的点；传入 `{ preservePlotMeta: true }` 后，`exportGeoJSON` / `importGeoJSON` 会保留并还原注册图形的 `plotType`、`points`、`params` 与 `attributes`（恢复前请先在目标实例注册对应扩展图形）。
 
 ## 矢量注记和空间工具
 
@@ -342,14 +368,131 @@ async function enableEditing() {
 
 | 子入口 | 能力与依赖 |
 | --- | --- |
-| ol-plot/core | 核心绘制、PlotEdit、数据和历史，不含变换手柄实现与气象扩展 |
-| ol-plot/editor | `attachEditControl(plot, options)`，随 Plot 销毁释放 |
-| ol-plot/export-map | `await exportMap(map, ratio, signal)`，在浏览器下载 PNG，返回是否等到 rendercomplete，取消也返回 false |
-| ol-plot/topology | `combine(plot, features, operation)`，需另外安装 polygon-clipping 0.15.7 兼容版 |
-| ol-plot/markers | 特殊标注点扩展（`registerMarkerShapes` 等），采用托管样式持久化 |
-| ol-plot/meteorology | 12 类气象专业人工标绘（`registerMeteorologicalShapes`、主题配置、高频翻转/反向与气象 GeoJSON 适配器），不增加 `ol-plot/core` 体积 |
+| `ol-plot/core` | 核心绘制、`PlotEdit`、`PlotStore`、`PlotHistory`、`ShapeRegistry`，不含变换手柄实现与气象扩展；配套 `ol-plot/core.css` |
+| `ol-plot/editor` | `attachEditControl(plot, options)`，随 Plot 销毁释放；配套 `ol-plot/editor.css` |
+| `ol-plot/export-map` | `await exportMap(map, ratio, signal)`，在浏览器下载 PNG，返回是否等到 `rendercomplete`，取消也返回 `false` |
+| `ol-plot/topology` | 18 个空间拓扑与量算函数（布尔/切割/合并/抽稀/缓冲/指标报告），布尔运算需另外安装 `polygon-clipping@0.15.7` |
+| `ol-plot/workflow` | `editing(plot)` 编辑工作流（对齐、分布、像素微调、多选点击与剪贴板） |
+| `ol-plot/markers` | 5 类参数化 SVG 标注点扩展（`registerMarkerShapes`、`createMarkerStyle` 等），采用托管样式持久化 |
+| `ol-plot/meteorology` | 14 类手绘气象线面（含 `WeatherArea` / `PrecipitationArea`）、气象 GeoJSON 适配器、`registerWeatherSymbol` 及曲线/屏幕空间渲染基元，不增加 `ol-plot/core` 体积 |
 
-拓扑操作为 union、intersection、difference、xor 或 repair。返回新增结果的面部件数量，0 表示无结果。输入应为当前地图投影的面，输出通过 GeoJSON 导入，保留原图并支持撤销。地图使用额外用户投影时请先自行统一坐标系。PNG 模块依赖浏览器 DOM、Canvas 图层及可读的跨域资源。
+更多分包策略与懒加载示例见[按需模块化引入指南](/guide/modular)。
+
+## 空间拓扑与量算（`ol-plot/topology`）
+
+`ol-plot/topology` 提供 18 个面向点、线、面的空间几何运算与指标统计函数，所有写操作均经 `PlotStore` 与 `PlotHistory` 提交（保留自定义 `params` 与托管样式语义并支持单步撤销）。
+
+### 通用类型：`Operation`、`SpatialOpOptions` 与 `SpatialMetricsReport`
+
+```ts
+type Operation = 'union' | 'intersection' | 'difference' | 'xor' | 'repair'
+
+interface SpatialOpOptions {
+  /** 是否在生成结果后删除源要素（默认 false，保留原图） */
+  replace?: boolean
+  /** 新生成要素的名称前缀 */
+  namePrefix?: string
+}
+```
+
+`SpatialMetricsReport` 是 `computeSpatialMetrics(plot, features)` 的完整返回结构：
+
+| 字段分组 | 字段名与类型 |
+| --- | --- |
+| 汇总与分类 | `kind`（`'empty' \| 'point' \| 'points' \| 'line' \| 'lines' \| 'polygon' \| 'polygons' \| 'mixed'`）、`featureCount`、`counts: { points, lines, polygons }` |
+| 面积与周长 | `totalAreaM2`、`totalAreaKm2`、`totalAreaHa`、`holeAreaKm2`、`perimeterM`、`perimeterKm`、`convexHullAreaKm2?`、`convexHullRing?`、`unionAreaKm2?`、`overlapAreaKm2?`、`overlapPercent?` |
+| 长度与方向 | `totalLengthM`、`totalLengthKm`、`straightDistanceM`、`sinuosity`（曲折度）、`bearingDeg: number \| null`、`bearingLabel` |
+| 拓扑结构 | `vertexCount`、`partCount`、`holeCount`、`selfIntersectionCount`、`relation?: 'contains' \| 'within' \| 'intersects' \| 'disjoint'`、`intersectionPoints: Coordinate[]` |
+| 特征点与距离 | `centroid?`、`centroidLonLat?`、`midpoint?`、`midpointLonLat?`、`extent?`、`extentLonLat?`、`minPairDistanceM?`、`maxPairDistanceM?`、`nearestDistanceM?`、`nearestFootPoint?`、`pointInsidePolygon?` |
+
+### 18 个导出函数一览
+
+#### 1. 布尔与修复（1）
+
+| 函数签名 | 说明 |
+| --- | --- |
+| `combine(plot, features, op: Operation, options?: SpatialOpOptions): number` | 对当前地图投影下的面执行 `union`、`intersection`、`difference`、`xor` 或 `repair`，返回新增面部件数（0 表示无结果）；需安装可选 peer `polygon-clipping@0.15.7` |
+
+#### 2. 点集运算（5）
+
+| 函数签名 | 说明 |
+| --- | --- |
+| `mergePointsToCentroid(plot, features, options?: SpatialOpOptions): Feature[]` | 计算多个点要素的几何质心并生成新点要素 |
+| `mergePointsToLine(plot, features, options?: SpatialOpOptions): Feature[]` | 按选择顺序将多个点要素连成一条折线（`Polyline`） |
+| `mergePointsToPolygon(plot, features, options?: SpatialOpOptions): Feature[]` | 将点集按凸包/顶点顺序围合成面要素（`Polygon`） |
+| `interpolatePoints(plot, features, segments?: number, options?: SpatialOpOptions): Feature[]` | 在点对或线路径上按指定分段数（`segments`）等距内插生成点要素 |
+| `explodeToPoints(plot, features, options?: SpatialOpOptions): Feature[]` | 将线或面的全部顶点拆解为独立点要素集合 |
+
+#### 3. 线运算（5）
+
+| 函数签名 | 说明 |
+| --- | --- |
+| `splitLineByLine(plot, feature, cutterPoints: Coordinate[], options?: SpatialOpOptions): Feature[]` | 使用切割折线坐标 `cutterPoints` 在交点处将目标线拆分为多段新线 |
+| `splitLineAtRatio(plot, feature, ratio?: number, options?: SpatialOpOptions): Feature[]` | 按路径总长比例（`0 < ratio < 1`，默认 `0.5`）将目标线一分为二 |
+| `splitLineToSegments(plot, feature, options?: SpatialOpOptions): Feature[]` | 将折线逐段拆分为独立的两点线段要素 |
+| `mergeLines(plot, features, mode?: 'connect' | 'multi', options?: SpatialOpOptions): Feature[]` | 合并多条线：`'connect'` 按最近端点首尾拼接为单线，`'multi'` 聚合为 `MultiLineString` |
+| `simplifyLine(plot, feature, toleranceMeters?: number, options?: SpatialOpOptions): Feature[]` | 使用道格拉斯-普克算法按容差（米）对线几何进行顶点抽稀 |
+
+#### 4. 面运算（3）
+
+| 函数签名 | 说明 |
+| --- | --- |
+| `splitPolygonByLine(plot, feature, cutterPoints: Coordinate[], options?: SpatialOpOptions): Feature[]` | 使用切割折线将多边形剖分为两个或多个子多边形 |
+| `explodePolygonParts(plot, feature, options?: SpatialOpOptions): Feature[]` | 将 `MultiPolygon` 拆分为多个独立单部件 `Polygon` 要素 |
+| `polygonToLine(plot, features, options?: SpatialOpOptions): Feature[]` | 提取多边形边界环转换为线要素 |
+
+#### 5. 通用缓冲、外包与量算（4）
+
+| 函数签名 | 说明 |
+| --- | --- |
+| `bufferGeometry(plot, features, radiusMeters: number, options?: SpatialOpOptions): Feature[]` | 对点、线或面按指定半径（米）生成缓冲面要素 |
+| `createBoundingBox(plot, features, options?: SpatialOpOptions): Feature[]` | 为选中要素集合生成轴对齐外包矩形要素 |
+| `createCentroidPoint(plot, features, options?: SpatialOpOptions): Feature[]` | 为选中要素生成质心点要素 |
+| `computeSpatialMetrics(plot, features): SpatialMetricsReport` | 计算选中要素的面积、长度、曲折度、方位角、自交、重叠率与空间拓扑关系报告 |
+
+## 特殊标注点扩展（`ol-plot/markers`）
+
+`ol-plot/markers` 提供 5 类参数化 SVG 标注点（同时为内置 `Pennant` 升级高清晰矢量旗标样式），全部基于 `ShapeRegistry` 托管样式持久化，缩放与旋转不失真。
+
+```ts
+import Plot, { patchPlotParams } from 'ol-plot/core'
+import {
+  SPECIAL_MARKER_TYPES,
+  createMarkerStyle,
+  registerMarkerShapes,
+  type MarkerStyleParams,
+} from 'ol-plot/markers'
+
+const unregisterMarkers = registerMarkerShapes(plot.registry)
+plot.plotDraw.activate('WarningMarker', {
+  params: { color: '#ea580c', scale: 1.2, label: '高危区域' },
+})
+```
+
+### 5 类特殊标注点（`SPECIAL_MARKER_TYPES`）
+
+| 类型 | 中文名 | 默认主色 | 锚点 | 说明 |
+| --- | --- | --- | --- | --- |
+| `Marker` | 标记点 | `#ef4444` | `[0.5, 1]` | 经典水滴形定位图钉（带中心白圆） |
+| `Favorite` | 收藏点 | `#f59e0b` / `#e11d48` | `[0.5, 0.5]` | 支持 `variant: 'star'`（五角星）与 `'heart'`（爱心） |
+| `WarningMarker` | 告警点 | `#ea580c` | `[0.5, 0.86]` | 带感叹号的三角形告警标牌 |
+| `TargetMarker` | 目标靶点 | `#2563eb` | `[0.5, 0.5]` | 十字准星与同心靶环 |
+| `FlagMarker` | 旗标点 | `#059669` | `[0.22, 0.94]` | 燕尾旗杆标注点（同时自动注册内置 `Pennant` 的 SVG 样式） |
+
+### `MarkerStyleParams` 与导出函数
+
+```ts
+interface MarkerStyleParams {
+  color?: string
+  scale?: number          // 范围夹紧至 0.5–2.5，默认 1
+  rotation?: number       // 弧度，默认 0
+  label?: string          // 自动渲染带白色描边晕边的底部文字标签
+  variant?: 'star' | 'heart' // 仅 Favorite 生效
+}
+```
+
+- **`registerMarkerShapes(registry: ShapeRegistry): () => void`**：注册 5 类特殊标注点与 `Pennant` SVG 样式，返回幂等注销函数。
+- **`createMarkerStyle(kind: string, params?: MarkerStyleParams & Record<string, unknown>): Style`**：根据类型和参数生成带内联 SVG `Icon` 与可选 `Text` 的 OpenLayers `Style`，也可独立用于自定义矢量图层。
 
 ## 编辑工作流
 
@@ -401,48 +544,73 @@ function release() {
 
 ## 气象专业人工标绘（`ol-plot/meteorology`）
 
-`ol-plot/meteorology` 是独立可选 ESM 子路径，向当前 `Plot` 实例注册 12 类 `PascalCase` 气象标绘图形，全部要素托管于 `Plot` 单一正式矢量层，通过样式 `zIndex`（雷暴面 `10` < 天气线 `100` < 标签 `200`）维持层叠顺序。所有气象图形均采用向心 Catmull–Rom（`alpha = 0.5`）平滑曲线、托管样式保护与单部件约束（`capabilities.compound = false`），兼容 OpenLayers `6.15`–`10.x` 及 `'dom'` / `'canvas'` 双控制点编辑模式。
+`ol-plot/meteorology` 是独立可选 ESM 子路径，向当前 `Plot` 实例注册 **14 类 `PascalCase` 手绘气象线面图形**（11 类线状天气系统 + 3 类手绘天气落区），全部要素托管于 `Plot` 单一正式矢量层，通过样式 `zIndex`（天气落区 `10` < 锋面与轴线 `100` < 标签 `200`）维持层叠顺序。所有气象图形均采用向心 Catmull–Rom（`alpha = 0.5`，含跨日界线经度解缠）、纯 MIT Canvas2D 屏幕空间渲染与托管样式保护，兼容 OpenLayers `6.15`–`10.x` 及 `'dom'` / `'canvas'` 双控制点编辑模式。
 
 > [!IMPORTANT]
-> 调用 `plot.importScene()`、`plot.plotUtils.addFeatures()` 或 `importMeteorologicalGeoJSON()` 恢复气象要素前，须先在同一 `Plot` 实例上执行 `registerMeteorologicalShapes(plot.plotDraw.registry, options?)`。
+> 调用 `plot.importScene()`、`plot.plotUtils.addFeatures()` 或 `importMeteorologicalGeoJSON()` 恢复气象要素前，须先在同一 `Plot` 实例上执行 `registerMeteorologicalShapes(plot.registry, options?)`。
 
-### 12 类气象标绘类型（`METEOROLOGICAL_TYPES`）
+### 14 类手绘气象标绘类型（`METEOROLOGICAL_TYPES`）
 
 | 类型（`PascalCase`） | 中文名 | 几何 | 最小点数 | 渲染与语义要点 |
 | --- | --- | --- | --- | --- |
-| `ColdFront` | 冷锋 | `LineString` | 2 | 蓝色实线 + 同侧实心蓝三角（`symbolSide`） |
-| `WarmFront` | 暖锋 | `LineString` | 2 | 红色实线 + 同侧实心红半圆（`symbolSide`） |
-| `StationaryFront` | 静止锋 | `LineString` | 2 | 红/蓝中点分段底线 + 分居两侧 ABAB 交替红半圆与蓝三角；`symbolSide` 锚定暖锋红半圆侧 |
-| `OccludedFront` | 锢囚锋 | `LineString` | 2 | 紫色实线 + 同侧 ABAB 交替紫半圆与紫三角（`symbolSide`、`phase`） |
+| `ColdFront` | 冷锋 | `LineString` | 2 | 蓝色实线 + 同侧蓝三角（`symbolSide`）；支持高空空心锋 `hollow` 与 `frontActivity` |
+| `WarmFront` | 暖锋 | `LineString` | 2 | 红色实线 + 同侧红半圆（`symbolSide`）；支持 `hollow` 与 `frontActivity` |
+| `StationaryFront` | 静止锋 | `LineString` | 2 | 红/蓝中点分段底线 + 分居两侧 ABAB 交替红半圆与蓝三角；`symbolSide` 锚定暖锋红半圆侧；支持 `hollow` / `frontActivity` |
+| `OccludedFront` | 锢囚锋 | `LineString` | 2 | 紫色实线 + 同侧 ABAB 交替紫半圆与紫三角（`symbolSide`、`phase`）；支持 `hollow` / `frontActivity` |
 | `RidgeAxis` | 高压脊 | `LineString` | 2 | 平滑实线轴线 + 独立原生 `Text` 标签 |
 | `TroughAxis` | 低压槽 | `LineString` | 2 | 平滑虚线轴线 + 独立原生 `Text` 标签 |
-| `ShearLine` | 切变线 | `LineString` | 2 | 默认对称横穿主线的法向短标记（不绑定 `symbolSide` / 翻转）；主题或 `linePattern` 可切换 `double-dashed` 平行双虚线 |
+| `ShearLine` | 切变线 | `LineString` | 2 | 默认对称横穿主线的法向短标记；主题或 `linePattern` 可切换 `double-dashed` 平行双虚线（急弯自动裁剪回折环） |
 | `ConvergenceLine` | 辐合线 | `LineString` | 2 | 两侧尖端贴线的成对辐合箭头；`showConvergenceCue: false` 退化为纯轴线 |
-| `SquallLine` | 飑线 | `LineString` | 2 | `dash-dot` / `dash-dot-dot` 专用线型，不使用锋面三角形 |
-| `JetAxis` | 急流轴 | `LineString` | 2 | 粗紫主轴 + 沿局部切线方向箭头（`flowDirection`）+ 默认上移 `labelOffsetY: -18` 的直角框标签 |
+| `SquallLine` | 飑线 | `LineString` | 2 | `dash-dot` / `dash-dot-dot` 专用线型 + `validTime` 标签支持 |
+| `JetAxis` | 急流轴 | `LineString` | 2 | 粗紫主轴 + 沿局部切线方向箭头（`flowDirection`）+ 沿局部屏幕法线自动偏移的直角框标签 |
 | `Streamline` | 流线 | `LineString` | 2 | 手绘平滑方向曲线 + 沿局部切线周期排布实心箭头（`flowDirection`） |
-| `ThunderstormArea` | 雷暴区 | `Polygon` | 3 | 平滑闭合面 + 半透明填充 + 虚线描边 + 按屏幕外接框面积分档（`< 1800 CSS px²` 隐去 / 中面 1 个 / 大面最多 3 个）且 `ctx.clip()` 裁切的内部雷电装饰 + `overflow: true` 标签 |
+| `ThunderstormArea` | 雷暴区 | `Polygon` | 3 | 平滑闭合面 + 半透明填充 + 虚线描边 + 按旋转不变屏幕真实面积分档且 `ctx.clip()` 裁切的内部雷电装饰 + `overflow: true` 标签 |
+| `PrecipitationArea` | 降水落区 | `Polygon` | 3 | `WeatherArea` 降水预设（雨/雪/冻雨落区，默认 `areaKind: 'precipitation'`、斜线/符号图案与可选扇贝边） |
+| `WeatherArea` | 通用天气落区 | `Polygon` | 3 | 覆盖降水、大雾、沙尘、积冰、颠簸、对流云的手绘闭合落区，支持 `ctx.clip('evenodd')` 多图案填充、扇贝云边与自定义符号 |
 
-### `MeteorologicalParams` 与 `MeteorologicalTheme` 定制
+### `MeteorologicalParams`、`WeatherArea` 参数与 `MeteorologicalTheme`
 
-- **渲染控制参数**：`symbolSide`（`'left' | 'right'`，仅 4 类锋面）、`flowDirection`（`'forward' | 'reverse'`，仅 `JetAxis` / `Streamline`）、`phase`（`0 | 1`，仅 `StationaryFront` / `OccludedFront`）、`symbolSpacingPx`、`symbolSizePx`、`linePattern`（`'solid' | 'dashed' | 'dash-dot' | 'dash-dot-dot' | 'double-dashed'`）、`showConvergenceCue`、`showDecorations`、`label`、`showLabel`、`color`、`lineWidth`。
-- **业务元数据参数**：`analysisTime`、`validTime`、`status`（`'history' | 'live' | 'forecast' | 'amended'`，纯业务元数据，默认不隐式覆写线型或透明度）、`level`、`levelType`（`'surface' | 'isobaric' | 'altitude'`）、`intensity`、`value`、`unit`、`movementDirection`（0–360° 顺时针真北移向，独立于 `symbolSide`）、`movementSpeed`、`sourceType`、`metadata`。
-- **标签拼装规则**：`showLabel === false` 时隐藏标签；显式非空 `label` 优先覆盖自动拼装；留空时按结构化字段自动拼装（如 `JetAxis` 自动拼装为 `70 kt / 200 hPa`，`ThunderstormArea` 自动拼装 `intensity / validTime`）。
-- **主题定制**：注册时可通过 `registerMeteorologicalShapes(registry, { theme })` 局部覆写 `DEFAULT_METEOROLOGICAL_THEME`（亦导出 `mergeMeteorologicalTheme`、`METEOROLOGICAL_AREA_Z_INDEX`、`METEOROLOGICAL_LINE_Z_INDEX`、`METEOROLOGICAL_LABEL_Z_INDEX`），可配置字段包括 `color`、`secondaryColor`、`fillColor`、`lineWidth`、`lineDash`、`symbolSpacingPx`、`symbolSizePx`、`endMarginPx`、`zIndex`、`shearMode`（`'ticks' | 'double-dashed'`）、`doubleDashOffsetPx`、`labelColor`、`labelHaloColor`、`labelBackgroundColor`、`labelBorderColor` 与 `labelOffsetY`。
+- **锋面与线形控制参数**：`symbolSide`（`'left' | 'right'`）、`flowDirection`（`'forward' | 'reverse'`）、`phase`（`0 | 1`）、`hollow`（`boolean`，高空空心锋面齿/半圆）、`frontActivity`（`'normal' | 'frontogenesis' | 'frontolysis'`，正常/锋生/锋消脊线修饰）、`symbolSpacingPx`、`symbolSizePx`、`linePattern`（`'solid' | 'dashed' | 'dash-dot' | 'dash-dot-dot' | 'double-dashed'`）、`showConvergenceCue`、`showDecorations`、`label`、`showLabel`、`color`、`lineWidth`。
+- **`WeatherArea` / `PrecipitationArea` 落区参数**：
+  - `areaKind?: 'precipitation' | 'fog' | 'dust' | 'icing' | 'turbulence' | 'convective'`
+  - `patternKind?: 'solid' | 'hatch' | 'crosshatch' | 'dots' | 'horizontal-bars' | 'anchored-symbol'`
+  - `borderStyle?: 'solid' | 'dashed' | 'scalloped'`（`scalloped` 绘制屏幕空间恒定半径的扇贝云边轮廓）
+  - `patternSpacingPx?: number`、`patternAngleDeg?: number`、`symbolId?: string`（内置 `rain`、`snow`、`freezing-rain`、`fog`、`dust`、`icing`、`turbulence`、`lightning`，或通过 `registerWeatherSymbol` 注册的自定义符号 ID）、`fillOpacity?: number`
+- **业务元数据参数**：`analysisTime`、`validTime`、`status`（`'history' | 'live' | 'forecast' | 'amended'`）、`level`、`levelType`（`'surface' | 'isobaric' | 'altitude'`）、`intensity`、`value`、`unit`、`movementDirection`（0–360° 顺时针真北移向）、`movementSpeed`、`sourceType`、`metadata`。
+- **主题定制**：注册时可通过 `registerMeteorologicalShapes(registry, { theme })` 局部覆写 `DEFAULT_METEOROLOGICAL_THEME`（亦导出 `mergeMeteorologicalTheme`、`METEOROLOGICAL_AREA_Z_INDEX`、`METEOROLOGICAL_LINE_Z_INDEX`、`METEOROLOGICAL_LABEL_Z_INDEX`）。
+
+### 自定义天气符号注册表与公开渲染基元
+
+`ol-plot/meteorology` 同时导出轻量符号钩子与底层曲线/屏幕空间渲染构建器，方便业务在不引入完整气象包或第三方图标库的情况下扩展自有专业线/面符号：
+
+| 导出函数 | 说明 |
+| --- | --- |
+| `registerWeatherSymbol(id, definition)` | 注册同步 Canvas2D 绘制函数或按需 SVG 定义，返回注销函数；可在 `WeatherArea` 的 `symbolId` 中直接引用 |
+| `unregisterWeatherSymbol(id)` | 注销指定 ID 的自定义天气符号 |
+| `getWeatherSymbol(id)` | 查询已注册的天气符号定义 |
+| `listWeatherSymbols()` | 返回当前可用的全部内置与自定义天气符号 ID 列表 |
+| `generateCentripetalCatmullRomOpen(points, options?)` | 生成开放型向心 Catmull–Rom（`alpha = 0.5`）平滑曲线，无重复节点、支持最大点数限制与跨日界线解缠 |
+| `generateCentripetalCatmullRomClosed(points, options?)` | 生成闭合型向心 Catmull–Rom 平滑环坐标 |
+| `sampleLineFrameAtDistance(points, cumDist, distance)` | 按屏幕像素弧长采样位置、切向量与单位法向量 |
+| `slicePolylineByArcLength(points, startDist, endDist)` | 按屏幕弧长区间截取折线子段 |
+| `createLineSymbolRenderer(type, params, theme)` | 构建 DPR 安全的屏幕空间沿线符号 `Style.renderer`（自动处理底线、端距与急弯碰撞） |
+| `createLineHitDetectionRenderer(lineWidthCss, symbolSizeCss?)` | 构建随 `symbolSizeCss` 自动拓宽拾取带的 `Style.hitDetectionRenderer` |
+| `createAreaPatternRenderer(options)` | 构建基于 `ctx.clip('evenodd')` 与离屏 DPR 缓存的通用多边形图案 + 扇贝边 `Style.renderer`（OL 6.15–10 通用，无 `CanvasPattern` 序列化问题） |
+| `createAreaHitDetectionRenderer(lineWidthCss?)` | 构建与多边形落区轮廓匹配的高效 `Style.hitDetectionRenderer` |
 
 ### 辅助操作与气象 GeoJSON 交换
 
 | 导出函数 | 说明 |
 | --- | --- |
-| `registerMeteorologicalShapes(registry, options?)` | 注册全部 12 类气象图形并返回幂等卸载函数 |
-| `isMeteorologicalType(type)` | 类型守卫，判断是否为 12 类 `PascalCase` 气象类型之一 |
+| `registerMeteorologicalShapes(registry, options?)` | 注册全部 14 类气象图形并返回幂等卸载函数 |
+| `isMeteorologicalType(type)` | 类型守卫，判断是否为 14 类 `PascalCase` 气象类型之一 |
 | `isMeteorologicalGeoJSON(data, options?)` | 判断输入 JSON 是否为合法的气象 GeoJSON `FeatureCollection`（兼容 `PascalCase`、内置 `snake_case` 与可选 `typeAliases`） |
 | `updateMeteorologicalParams(plot, id, patch)` | 合并更新气象 `params`，经 `PlotStore` 提交以支持实时重绘与撤销/重做 |
 | `flipMeteorologicalSide(plot, id)` | 一键翻转 4 类锋面的 `symbolSide`（静止锋稳定交换红半圆与蓝三角两侧且不改 `phase`），其他类型返回 `false` |
 | `reverseMeteorologicalDirection(plot, id)` | 一键切换 `JetAxis` / `Streamline` 的 `flowDirection`（不反转控制点数组顺序），其他类型返回 `false` |
-| `hasMeteorologicalSelfIntersection(feature)` | 软检测气象线或雷暴区平滑几何是否自相交（不阻断手绘） |
-| `exportMeteorologicalGeoJSON(plot, options?)` | 导出标准 `EPSG:4326` 气象 `FeatureCollection`；默认 `meteorologyOnly: true`、`includeControlPoints: true`（可设为 `false` 仅输出平滑几何），支持 `preserveSourceType`、`typeMap`、`dataProjection`、`featureProjection` |
-| `importMeteorologicalGeoJSON(plot, fc, options?)` | 在单次 `history.transaction` 中导入气象 GeoJSON；开箱兼容 `PascalCase` 与内置 `snake_case`（如 `cold_front` → `ColdFront`），并支持自定义 `typeAliases`（如 `{ '低压脊': 'TroughAxis' }`）同时自动保留 `sourceType`；优先按 `controlPoints` 恢复可编辑对象，支持 `defaultParams` |
+| `hasMeteorologicalSelfIntersection(feature)` | 软检测气象线或天气落区平滑几何是否自相交（不阻断手绘） |
+| `exportMeteorologicalGeoJSON(plot, options?)` | 导出标准 `EPSG:4326` 气象 `FeatureCollection`；默认 `meteorologyOnly: true`、`includeControlPoints: true`，支持 `preserveSourceType`、`typeMap`、`dataProjection`、`featureProjection` |
+| `importMeteorologicalGeoJSON(plot, fc, options?)` | 在单次 `history.transaction` 中导入气象 GeoJSON；按 `registry.get(type)?.geometry` 动态分发线/面并保留多边形内环空洞，开箱兼容 `PascalCase`、内置 `snake_case` 与 `typeAliases` |
 
 ### 最小可运行示例
 

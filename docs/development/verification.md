@@ -10,9 +10,10 @@ pnpm --filter ol-plot test-only
 pnpm docs:build
 ```
 
-Demo 修改还需运行对应构建：
+Demo 或全站托管构建还需运行对应命令：
 
 ```bash
+pnpm site:build                  # 联合构建 VitePress 文档站与 Studio（输出至 docs/.vitepress/dist 与 docs/.vitepress/dist/studio/）
 pnpm --dir playground/single build
 pnpm --dir playground/vue2 build
 pnpm --dir playground/vue3 build
@@ -24,8 +25,10 @@ pnpm --dir playground/vue3 build
 pnpm lint
 pnpm type-check
 pnpm test
-pnpm docs:build
+pnpm site:build
 ```
+
+其中 `pnpm site:build` 通过 `scripts/build-site.cjs` 依次构建核心 SDK、VitePress 文档站与配置了 `/ol-plot/studio/` 资源基准路径的 `playground/studio`，并将 Studio 产物集成复制到 `docs/.vitepress/dist/studio/`，与 GitHub Pages 发布产物保持完全一致。可通过 `pnpm docs:serve` 在本地同时预览 `/ol-plot/` 文档站与 `/ol-plot/studio/` 在线工作台。
 
 涉及 OpenLayers API、Interaction 或事件时，按 `.github/workflows/ci.yml` 的矩阵分别安装 `6.15.0`、`6.15.1`、`7.5.2`、`8.2.0`、`9.2.4`、`10.9.0`、`10.11.0`，对每个版本运行 SDK 类型检查与 `test:compat`。本地切换依赖不得提交 lockfile 的临时版本变化。
 
@@ -61,7 +64,7 @@ pnpm docs:build
 - 构建 SDK 后运行 `node scripts/view-regression.cjs`。检查快速完成绘制、插入和拖动顶点、吸附与右键删除、批量事务回滚、跨投影粘贴和正常双击缩放。脚本捕获页面异常。
 - `node scripts/browser-parity.cjs /path/to/other/packages/ol-plot` 使用当前 SDK 的 OL 版本为对照。后续每个路径应提供 dist 和可解析的独立 ol 依赖。同一 Chromium 中渲染闭合曲线、尺寸文字和编号，480 × 320 图像中任一 RGB 通道差异超过 24 的像素必须少于 0.5%。只传当前包可检查画面非空，跨版本比较须传其他路径。
 - `node scripts/browser-quality.cjs` 另在 DPR 1 下循环 1000 次新建地图、绘制、编辑、取消和销毁。释放测试自身引用后通过 Chrome DevTools Protocol 强制回收并检查 Plot 实例和地图节点。此项不能覆盖实体触控设备或长时间运行的所有泄漏。
-- 构建 SDK 与 `playground/studio` 后运行 `node scripts/browser-meteorology.cjs`（已接入 `scripts/browser-checks.sh`；与 `browser-quality.cjs` 相同，按需传入 `NODE_PATH` 与 `CHROME_PATH`）。脚本在真实 Chromium 中基于 `ol-plot/core`、`ol-plot/meteorology` 与 `ol-plot/export-map` 验证全部 12 类气象图形在 `EPSG:3857`（DPR 1）与 `EPSG:4326`（旋转 `0.5 rad`、DPR 2）下的非空渲染、`StationaryFront` 端点防越界、命中检测与单图层 `zIndex` 层叠（`ThunderstormArea` 位于 `ColdFront` 下方）、`ThunderstormArea` 按屏幕面积分档（`< 1800 CSS px²` 为 0、中等面积 1 个、大面最多 3 个且裁切在面内）、`'dom'` / `'canvas'` 控制点拖拽与顶点增删、一键翻转/反向与单部件 `appendPart`/`drawHole` 拦截、场景与气象 GeoJSON（含 `snake_case` 及自定义别名）往返、`exportMap` 无画布污染 PNG 导出（排除编辑控制点）、1000 次创建/绘制/编辑/销毁循环 0 泄漏，以及对构建产物 `playground/studio/dist` 的端到端工作台回归与 `1440px` / `768px` / `375px` 零横向溢出检查。
+- 构建 SDK 与 `playground/studio` 后运行 `node scripts/browser-meteorology.cjs`（已接入 `scripts/browser-checks.sh`；与 `browser-quality.cjs` 相同，按需传入 `NODE_PATH` 与 `CHROME_PATH`）。脚本在真实 Chromium 中基于 `ol-plot/core`、`ol-plot/meteorology` 与 `ol-plot/export-map` 验证全部 14 类气象图形（含 `WeatherArea` 与 `PrecipitationArea`）在 `EPSG:3857`（DPR 1）与 `EPSG:4326`（旋转 `0.5 rad`、DPR 2）下的非空渲染、`StationaryFront` 端点防越界、命中检测与单图层 `zIndex` 层叠（`ThunderstormArea` 位于 `ColdFront` 下方）、`ThunderstormArea` 按屏幕面积分档（`< 1800 CSS px²` 为 0、中等面积 1 个、大面最多 3 个且裁切在面内）、`'dom'` / `'canvas'` 控制点拖拽与顶点增删、一键翻转/反向与单部件 `appendPart`/`drawHole` 拦截、场景与气象 GeoJSON（含 `hollow`/`frontActivity`、`WeatherArea` 参数、`snake_case` 及自定义别名）往返、`exportMap` 无画布污染 PNG 导出（排除编辑控制点）、1000 次创建/绘制/编辑/销毁循环 0 泄漏，以及对构建产物 `playground/studio/dist` 的端到端工作台回归与 `1440px` / `768px` / `375px` 零横向溢出检查。
 
 ### 浏览器全局包
 

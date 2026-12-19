@@ -2,6 +2,9 @@
 
 下面的 Demo 直接运行仓库内 SDK 源码和 OpenLayers 10.9。左侧工具栏覆盖全部标绘符号；选择工具并点击地图即可开始，完成后点击图形进入编辑。切换到“样式”面板可按点、线、面修改颜色、透明度、边框和大小。
 
+> [!TIP] 完整版在线工作台（Studio）
+> 需要全屏体验 62+ SVG 标绘图标、全量气象手绘、刚体旋转、挖洞/多部件、布尔拓扑与 1K/10K 压测？前往 <a href="/ol-plot/studio/" target="_blank" rel="noopener noreferrer">在线工作台 (Studio) ↗</a>。
+
 <ClientOnly>
   <PlotPlayground />
 </ClientOnly>
@@ -66,11 +69,12 @@ plot.plotUtils.addFeatures(JSON.parse(localStorage.getItem('plot-scene') || '[]'
 文档页和独立示例共用工具栏。在仓库根目录运行 `pnpm --filter ol-plot build` 和 `pnpm --dir playground/single start` 可打开独立示例。窄屏横向滚动工具栏。
 
 ::: tip 新版 Vue 3 + Rsbuild 2 态势工作台（`playground/studio`）
-仓库新增功能完备的「应急与地理态势标绘工作台」独立示例，基于 **Rsbuild 2 + Vue 3 + Headless UI + shadcn/ui 设计约定（Tailwind CSS 4）+ Lucide + Chart.js (`vue-chartjs`)** 构建，内置上下文操作引导提示条、全部 29 种内置符号、7 项扩展图形、多部件与挖孔、布尔拓扑、Vector 注记、1K/10K 压测以及亮暗主题切换。在根目录运行：
+仓库提供功能完备的「应急与地理态势标绘工作台」，基于 **Rsbuild 2 + Vue 3 + Headless UI + shadcn/ui 设计约定（Tailwind CSS 4）+ Lucide + Chart.js (`vue-chartjs`)** 构建，内置上下文操作引导提示条、全部 29 种内置符号、7 项扩展图形、14 类手绘气象线面、多部件与挖孔、布尔拓扑、Vector 注记、1K/10K 压测以及亮暗主题切换。可直接访问线上托管版 <a href="/ol-plot/studio/" target="_blank" rel="noopener noreferrer">在线工作台 (Studio) ↗</a>，或在根目录本地启动：
 
 ```bash
 pnpm studio        # 启动开发服务器（http://localhost:4518）
 pnpm studio:build  # 构建生产产物
+pnpm site:build    # 联合构建文档站 + Studio 托管产物
 ```
 :::
 
