@@ -9,6 +9,7 @@ for (const file of [
   'core.mjs',
   'editor.mjs',
   'workflow.mjs',
+  'meteorology.mjs',
   'editor.css',
   'ol-plot.css',
 ]) {
@@ -24,4 +25,5 @@ const out = buildSync({
   outdir: 'check',
   write: false,
 });
-for (const f of out.outputFiles) assert.doesNotMatch(f.text, /ol-plot-selection-frame|polygon-clipping/);
+for (const f of out.outputFiles)
+  assert.doesNotMatch(f.text, /ol-plot-selection-frame|polygon-clipping|ColdFront|ThunderstormArea/);

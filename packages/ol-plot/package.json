@@ -78,6 +78,10 @@
     "./markers": {
       "types": "./dist/markers.d.ts",
       "import": "./dist/markers.mjs"
+    },
+    "./meteorology": {
+      "types": "./dist/meteorology.d.ts",
+      "import": "./dist/meteorology.mjs"
     }
   },
   "private": false,
